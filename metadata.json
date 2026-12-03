@@ -1,0 +1,6 @@
+{
+  "name": "Ab Hogi Parhai",
+  "description": "Citation-backed study workspace where students upload PDF slides, notes, and past papers to get grounded answers and page-cited quizzes strictly from their own material.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
