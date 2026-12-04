@@ -11,6 +11,7 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from './http.ts';
+import { handleDocumentRoutes } from './documentsApi.ts';
 import { authenticateRequest, type AuthenticatedContext } from './supabase.ts';
 
 const FREE_DAILY_LIMIT = 5;
@@ -251,6 +252,11 @@ export async function handleApiRequest(req: ApiRequest): Promise<ApiResponse> {
         );
       }
       return jsonResponse(200, { deleted: true, id: courseId });
+    }
+
+    const docResponse = await handleDocumentRoutes(method, path, req, auth);
+    if (docResponse) {
+      return docResponse;
     }
 
     return jsonResponse(404, {

@@ -1,8 +1,16 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { FolderPlus, Trash2 } from 'lucide-react';
+import { useDocumentIngestion } from '../hooks/useDocumentIngestion';
 import { apiFetch, ClientApiError } from '../lib/apiClient';
+import type {
+  Course,
+  HealthResponse,
+  StudyDocument,
+  UsageSummary,
+} from '../types/domain';
+import { DocumentList } from './DocumentList';
+import { DocumentUploader } from './DocumentUploader';
 import { useToast } from './ToastProvider';
-import type { Course, HealthResponse, UsageSummary } from '../types/domain';
 
 interface FoundationsWorkspaceProps {
   userEmail: string;
@@ -18,13 +26,15 @@ export function FoundationsWorkspace({
   const { pushToast } = useToast();
   const [courses, setCourses] = useState<Course[]>([]);
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [documents, setDocuments] = useState<StudyDocument[]>([]);
+  const [loadingCourses, setLoadingCourses] = useState<boolean>(true);
+  const [loadingDocs, setLoadingDocs] = useState<boolean>(false);
+  const [submittingCourse, setSubmittingCourse] = useState<boolean>(false);
   const [title, setTitle] = useState<string>('');
   const [code, setCode] = useState<string>('');
 
   const loadCourses = useCallback(async () => {
-    setLoading(true);
+    setLoadingCourses(true);
     try {
       const data = await apiFetch<{ courses: Course[] }>('/api/courses');
       setCourses(data.courses);
@@ -34,31 +44,91 @@ export function FoundationsWorkspace({
           : data.courses[0]?.id ?? null,
       );
     } catch (err: unknown) {
-      const message =
-        err instanceof ClientApiError
-          ? err.message
-          : 'Could not load your courses.';
       pushToast({
         tone: 'error',
         title: 'Failed to load courses',
-        description: message,
+        description:
+          err instanceof ClientApiError
+            ? err.message
+            : 'Could not load your courses.',
         onRetry: () => void loadCourses(),
       });
     } finally {
-      setLoading(false);
+      setLoadingCourses(false);
     }
   }, [pushToast]);
+
+  const loadDocuments = useCallback(
+    async (courseId: string) => {
+      setLoadingDocs(true);
+      try {
+        const data = await apiFetch<{ documents: StudyDocument[] }>(
+          `/api/courses/${courseId}/documents`,
+        );
+        setDocuments(data.documents);
+      } catch (err: unknown) {
+        pushToast({
+          tone: 'error',
+          title: 'Failed to load documents',
+          description:
+            err instanceof ClientApiError
+              ? err.message
+              : 'Could not load course documents.',
+          onRetry: () => void loadDocuments(courseId),
+        });
+      } finally {
+        setLoadingDocs(false);
+      }
+    },
+    [pushToast],
+  );
 
   useEffect(() => {
     void loadCourses();
   }, [loadCourses]);
+
+  useEffect(() => {
+    if (!selectedCourseId) {
+      setDocuments([]);
+      return;
+    }
+    void loadDocuments(selectedCourseId);
+  }, [selectedCourseId, loadDocuments]);
+
+  const handleDocumentMutated = useCallback((doc: StudyDocument) => {
+    setDocuments((prev) => {
+      const exists = prev.some((d) => d.id === doc.id);
+      const next = exists
+        ? prev.map((d) => (d.id === doc.id ? doc : d))
+        : [doc, ...prev];
+      if (!exists) {
+        setCourses((courseList) =>
+          courseList.map((c) =>
+            c.id === doc.courseId
+              ? { ...c, documentCount: (c.documentCount ?? 0) + 1 }
+              : c,
+          ),
+        );
+      }
+      return next;
+    });
+  }, []);
+
+  const ingestion = useDocumentIngestion({
+    courseId: selectedCourseId,
+    onDocumentMutated: handleDocumentMutated,
+    onErrorToast: (toastTitle, description, onRetry) =>
+      pushToast({ tone: 'error', title: toastTitle, description, onRetry }),
+    onInfoToast: (toastTitle, description) =>
+      pushToast({ tone: 'success', title: toastTitle, description }),
+  });
 
   const handleCreateCourse = async (e: FormEvent) => {
     e.preventDefault();
     const trimmedTitle = title.trim();
     if (!trimmedTitle) return;
 
-    setSubmitting(true);
+    setSubmittingCourse(true);
     try {
       const data = await apiFetch<{ course: Course }>('/api/courses', {
         method: 'POST',
@@ -79,12 +149,10 @@ export function FoundationsWorkspace({
         title: 'Could not create course',
         description:
           err instanceof ClientApiError ? err.message : 'Unexpected error.',
-        onRetry: () => {
-          void handleCreateCourse(e);
-        },
+        onRetry: () => void handleCreateCourse(e),
       });
     } finally {
-      setSubmitting(false);
+      setSubmittingCourse(false);
     }
   };
 
@@ -115,7 +183,36 @@ export function FoundationsWorkspace({
     }
   };
 
+  const handleDeleteDocument = async (doc: StudyDocument) => {
+    try {
+      await apiFetch<{ deleted: boolean }>(`/api/documents/${doc.id}`, {
+        method: 'DELETE',
+      });
+      setDocuments((prev) => prev.filter((item) => item.id !== doc.id));
+      setCourses((prev) =>
+        prev.map((c) =>
+          c.id === doc.courseId
+            ? { ...c, documentCount: Math.max(0, (c.documentCount ?? 1) - 1) }
+            : c,
+        ),
+      );
+      pushToast({
+        tone: 'info',
+        title: 'Document deleted',
+        description: `${doc.title} and its indexed chunks were removed.`,
+      });
+    } catch (err: unknown) {
+      pushToast({
+        tone: 'error',
+        title: 'Could not delete document',
+        description:
+          err instanceof ClientApiError ? err.message : 'Unexpected error.',
+      });
+    }
+  };
+
   const activeCourse = courses.find((c) => c.id === selectedCourseId) ?? null;
+  const readyDocCount = documents.filter((d) => d.status === 'ready').length;
 
   return (
     <main className="mx-auto grid max-w-7xl gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[280px_1fr]">
@@ -159,7 +256,7 @@ export function FoundationsWorkspace({
             />
             <button
               type="submit"
-              disabled={submitting || !title.trim()}
+              disabled={submittingCourse || !title.trim()}
               className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-emerald-700 disabled:opacity-50"
             >
               <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -169,7 +266,7 @@ export function FoundationsWorkspace({
         </form>
 
         <div className="mt-5 border-t border-slate-100 pt-4">
-          {loading ? (
+          {loadingCourses ? (
             <div className="space-y-2">
               <div className="h-11 animate-pulse rounded-lg bg-slate-100" />
               <div className="h-11 animate-pulse rounded-lg bg-slate-100" />
@@ -218,15 +315,17 @@ export function FoundationsWorkspace({
         </div>
       </aside>
 
-      {/* Main Workspace Panel (Batch 1 foundation) */}
-      <section className="rounded-xl border border-slate-200 bg-white p-6">
+      {/* Main Course Panel (Batch 2: PDF Upload, Scanned Detection & OCR) */}
+      <section className="space-y-6 rounded-xl border border-slate-200 bg-white p-6">
         <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-100 pb-4">
           <div>
             <h1 className="text-xl font-semibold text-slate-900">
               {activeCourse ? activeCourse.title : 'Select or create a course'}
             </h1>
             <p className="mt-1 text-xs text-slate-500">
-              Signed in as {userEmail}
+              {activeCourse
+                ? `${readyDocCount} of ${documents.length} PDFs indexed for grounding`
+                : `Signed in as ${userEmail}`}
               {usage && (
                 <>
                   {' · '}
@@ -238,35 +337,36 @@ export function FoundationsWorkspace({
               )}
             </p>
           </div>
+          {health && (
+            <p className="font-mono text-[11px] text-slate-500">
+              Embeddings: {health.models.activeEmbeddingModel}
+            </p>
+          )}
         </div>
 
-        <div className="mt-6 space-y-4">
-          <p className="text-sm leading-relaxed text-slate-600">
-            Batch 1 foundations are active: Supabase Google Auth, server-side JWT
-            verification, Postgres Row-Level Security, and course management are wired
-            end to end. PDF upload &amp; scanned-page OCR arrive in Batch 2, followed by
-            grounded Q&amp;A and quizzes in Batch 3.
-          </p>
+        <DocumentUploader
+          disabled={!activeCourse}
+          tasks={ingestion.tasks}
+          onFilesSelected={(files) => void ingestion.uploadFiles(files)}
+          onDismissTask={ingestion.dismissTask}
+        />
 
-          {health && (
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700">
-              <p className="font-medium text-slate-900">Server model check</p>
-              <p className="mt-1">
-                Active embedding model:{' '}
-                <code className="font-mono text-slate-900">
-                  {health.models.activeEmbeddingModel}
-                </code>
-              </p>
-              {health.models.missingModels.length > 0 && (
-                <p className="mt-1 text-amber-700">
-                  Missing from models.list(): {health.models.missingModels.join(', ')}
-                </p>
-              )}
-              {health.models.error && (
-                <p className="mt-1 text-red-700">{health.models.error}</p>
-              )}
-            </div>
-          )}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-slate-900">Course material</h2>
+            <span className="font-mono text-xs text-slate-500 tabular-nums">
+              {documents.length} {documents.length === 1 ? 'document' : 'documents'}
+            </span>
+          </div>
+
+          <DocumentList
+            documents={documents}
+            loading={loadingDocs}
+            ocrProgress={ingestion.ocrProgress}
+            hasLocalFile={ingestion.hasLocalFile}
+            onRunOcr={(doc, file) => void ingestion.runOcrForDocument(doc, file)}
+            onDeleteDocument={(doc) => void handleDeleteDocument(doc)}
+          />
         </div>
       </section>
     </main>
