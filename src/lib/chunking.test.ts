@@ -58,9 +58,12 @@ test('buildUploadBatches splits a 40-page PDF into compact sub-4MB requests', ()
   assert.equal(coveredPages.size, 40, 'All 40 pages must be covered');
 });
 
-test('batchPageNumbersForOcr deduplicates, sorts, and groups into small batches', () => {
-  const batches = batchPageNumbersForOcr([9, 2, 5, 2, 1, 7], 2);
-  assert.deepEqual(batches, [
+test('batchPageNumbersForOcr deduplicates, sorts, and defaults to 1 page per Netlify request', () => {
+  const defaultBatches = batchPageNumbersForOcr([9, 2, 5, 2]);
+  assert.deepEqual(defaultBatches, [[2], [5], [9]]);
+
+  const customBatches = batchPageNumbersForOcr([9, 2, 5, 2, 1, 7], 2);
+  assert.deepEqual(customBatches, [
     [1, 2],
     [5, 7],
     [9],

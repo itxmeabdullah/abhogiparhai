@@ -1,4 +1,4 @@
-import { Type } from '@google/genai';
+import { ThinkingLevel, Type } from '@google/genai';
 import { MODEL_CONFIG } from '../src/config/models.ts';
 import { normalizeExtractedText } from '../src/lib/chunking.ts';
 import { classifyGeminiError, createGeminiClient } from './gemini.ts';
@@ -96,6 +96,7 @@ export async function ocrScannedPages(
       model: MODEL_CONFIG.ocrModel,
       contents: { parts },
       config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,

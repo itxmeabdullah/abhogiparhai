@@ -32,8 +32,8 @@ export interface RenderedPdfPageImage {
   base64: string;
 }
 
-const MAX_OCR_IMAGE_DIMENSION = 1280;
-const OCR_JPEG_QUALITY = 0.78;
+const MAX_OCR_IMAGE_DIMENSION = 1100;
+const OCR_JPEG_QUALITY = 0.72;
 
 function extractTextFromItems(
   items: ReadonlyArray<{ str?: string; hasEOL?: boolean }>,

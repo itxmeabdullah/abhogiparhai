@@ -21,7 +21,7 @@ export const DEFAULT_CHUNK_OVERLAP = 150;
 // Keep every chunk-upload request well under Netlify's 6MB payload cap and within function timeout.
 export const MAX_UPLOAD_BATCH_BYTES = 450_000;
 export const MAX_CHUNKS_PER_BATCH = 20;
-export const MAX_OCR_PAGES_PER_BATCH = 2;
+export const MAX_OCR_PAGES_PER_BATCH = 1;
 
 export function normalizeExtractedText(raw: string): string {
   return raw

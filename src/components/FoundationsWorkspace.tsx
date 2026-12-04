@@ -3,14 +3,20 @@ import { FolderPlus, Trash2 } from 'lucide-react';
 import { useDocumentIngestion } from '../hooks/useDocumentIngestion';
 import { apiFetch, ClientApiError } from '../lib/apiClient';
 import type {
+  Citation,
   Course,
   HealthResponse,
   StudyDocument,
   UsageSummary,
 } from '../types/domain';
+import { DocumentInspectionModal } from './DocumentInspectionModal';
 import { DocumentList } from './DocumentList';
 import { DocumentUploader } from './DocumentUploader';
+import { QaPanel } from './QaPanel';
+import { QuizPanel } from './QuizPanel';
 import { useToast } from './ToastProvider';
+
+type WorkspaceTab = 'qa' | 'quiz' | 'documents';
 
 interface FoundationsWorkspaceProps {
   userEmail: string;
@@ -27,6 +33,8 @@ export function FoundationsWorkspace({
   const [courses, setCourses] = useState<Course[]>([]);
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
   const [documents, setDocuments] = useState<StudyDocument[]>([]);
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('qa');
+  const [activeCitation, setActiveCitation] = useState<Citation | null>(null);
   const [loadingCourses, setLoadingCourses] = useState<boolean>(true);
   const [loadingDocs, setLoadingDocs] = useState<boolean>(false);
   const [submittingCourse, setSubmittingCourse] = useState<boolean>(false);
@@ -136,6 +144,7 @@ export function FoundationsWorkspace({
       });
       setCourses((prev) => [data.course, ...prev]);
       setSelectedCourseId(data.course.id);
+      setActiveTab('documents');
       setTitle('');
       setCode('');
       pushToast({
@@ -213,9 +222,10 @@ export function FoundationsWorkspace({
 
   const activeCourse = courses.find((c) => c.id === selectedCourseId) ?? null;
   const readyDocCount = documents.filter((d) => d.status === 'ready').length;
+  const needsOcrCount = documents.filter((d) => d.scannedPages.length > 0).length;
 
   return (
-    <main className="mx-auto grid max-w-7xl gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[280px_1fr]">
+    <main className="mx-auto grid max-w-7xl gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[272px_1fr]">
       {/* Sidebar: Courses */}
       <aside className="rounded-xl border border-slate-200 bg-white p-4">
         <div className="flex items-center justify-between">
@@ -315,60 +325,136 @@ export function FoundationsWorkspace({
         </div>
       </aside>
 
-      {/* Main Course Panel (Batch 2: PDF Upload, Scanned Detection & OCR) */}
-      <section className="space-y-6 rounded-xl border border-slate-200 bg-white p-6">
-        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-100 pb-4">
-          <div>
-            <h1 className="text-xl font-semibold text-slate-900">
+      {/* Main Course Panel */}
+      <section className="space-y-5 rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
+        {/* Single grounding status area + workspace tabs */}
+        <div className="flex flex-col gap-4 border-b border-slate-100 pb-4 sm:flex-row sm:items-end sm:justify-between">
+          <div className="min-w-0">
+            <h1 className="truncate text-xl font-semibold text-slate-900">
               {activeCourse ? activeCourse.title : 'Select or create a course'}
             </h1>
             <p className="mt-1 text-xs text-slate-500">
-              {activeCourse
-                ? `${readyDocCount} of ${documents.length} PDFs indexed for grounding`
-                : `Signed in as ${userEmail}`}
+              {activeCourse ? (
+                <>
+                  Grounded on{' '}
+                  <span className="font-mono font-medium text-slate-800 tabular-nums">
+                    {readyDocCount}/{documents.length}
+                  </span>{' '}
+                  indexed PDFs
+                  {needsOcrCount > 0 && (
+                    <span className="text-amber-700">
+                      {' · '}
+                      {needsOcrCount} with scanned pages
+                    </span>
+                  )}
+                </>
+              ) : (
+                `Signed in as ${userEmail}`
+              )}
               {usage && (
                 <>
                   {' · '}
                   <span className="font-mono tabular-nums">
                     {usage.remaining}/{usage.limit}
                   </span>{' '}
-                  questions left today ({usage.plan})
+                  questions left today
                 </>
               )}
             </p>
           </div>
-          {health && (
-            <p className="font-mono text-[11px] text-slate-500">
-              Embeddings: {health.models.activeEmbeddingModel}
-            </p>
+
+          {activeCourse && (
+            <div
+              role="tablist"
+              aria-label="Course study mode"
+              className="flex shrink-0 items-center gap-1 rounded-lg bg-slate-100 p-1"
+            >
+              {(
+                [
+                  { id: 'qa', label: 'Ask Q&A' },
+                  { id: 'quiz', label: 'Quiz' },
+                  { id: 'documents', label: `Documents (${documents.length})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  role="tab"
+                  type="button"
+                  aria-selected={activeTab === tab.id}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`min-h-[36px] shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                    activeTab === tab.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           )}
         </div>
 
-        <DocumentUploader
-          disabled={!activeCourse}
-          tasks={ingestion.tasks}
-          onFilesSelected={(files) => void ingestion.uploadFiles(files)}
-          onDismissTask={ingestion.dismissTask}
-        />
-
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-900">Course material</h2>
-            <span className="font-mono text-xs text-slate-500 tabular-nums">
-              {documents.length} {documents.length === 1 ? 'document' : 'documents'}
-            </span>
+        {!activeCourse ? (
+          <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-6 text-sm text-slate-600">
+            Create a course in the sidebar to upload lecture slides, notes, and past
+            papers.
+            {health && !health.geminiConfigured && (
+              <p className="mt-2 text-xs text-amber-800">
+                Note: Server GEMINI_API_KEY is not configured yet.
+              </p>
+            )}
           </div>
-
-          <DocumentList
+        ) : activeTab === 'qa' ? (
+          <QaPanel
+            key={`qa-${activeCourse.id}`}
+            courseId={activeCourse.id}
             documents={documents}
-            loading={loadingDocs}
-            ocrProgress={ingestion.ocrProgress}
-            hasLocalFile={ingestion.hasLocalFile}
-            onRunOcr={(doc, file) => void ingestion.runOcrForDocument(doc, file)}
-            onDeleteDocument={(doc) => void handleDeleteDocument(doc)}
+            onInspectCitation={setActiveCitation}
+            onJumpToDocuments={() => setActiveTab('documents')}
           />
-        </div>
+        ) : activeTab === 'quiz' ? (
+          <QuizPanel
+            key={`quiz-${activeCourse.id}`}
+            courseId={activeCourse.id}
+            documents={documents}
+            onInspectCitation={setActiveCitation}
+            onJumpToDocuments={() => setActiveTab('documents')}
+          />
+        ) : (
+          <div className="space-y-6">
+            <DocumentUploader
+              disabled={!activeCourse}
+              tasks={ingestion.tasks}
+              onFilesSelected={(files) => void ingestion.uploadFiles(files)}
+              onDismissTask={ingestion.dismissTask}
+            />
+
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-slate-900">Course material</h2>
+                <span className="font-mono text-xs text-slate-500 tabular-nums">
+                  {documents.length} {documents.length === 1 ? 'document' : 'documents'}
+                </span>
+              </div>
+
+              <DocumentList
+                documents={documents}
+                loading={loadingDocs}
+                ocrProgress={ingestion.ocrProgress}
+                hasLocalFile={ingestion.hasLocalFile}
+                onRunOcr={(doc, file) => void ingestion.runOcrForDocument(doc, file)}
+                onDeleteDocument={(doc) => void handleDeleteDocument(doc)}
+              />
+            </div>
+          </div>
+        )}
       </section>
+
+      <DocumentInspectionModal
+        citation={activeCitation}
+        onClose={() => setActiveCitation(null)}
+      />
     </main>
   );
 }

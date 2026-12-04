@@ -12,6 +12,8 @@ import {
   type ApiResponse,
 } from './http.ts';
 import { handleDocumentRoutes } from './documentsApi.ts';
+import { handleQaRoutes } from './rag.ts';
+import { handleQuizRoutes } from './quizApi.ts';
 import { authenticateRequest, type AuthenticatedContext } from './supabase.ts';
 
 const FREE_DAILY_LIMIT = 5;
@@ -257,6 +259,16 @@ export async function handleApiRequest(req: ApiRequest): Promise<ApiResponse> {
     const docResponse = await handleDocumentRoutes(method, path, req, auth);
     if (docResponse) {
       return docResponse;
+    }
+
+    const qaResponse = await handleQaRoutes(method, path, req, auth);
+    if (qaResponse) {
+      return qaResponse;
+    }
+
+    const quizResponse = await handleQuizRoutes(method, path, req, auth);
+    if (quizResponse) {
+      return quizResponse;
     }
 
     return jsonResponse(404, {
