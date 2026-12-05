@@ -125,6 +125,27 @@ export interface HealthResponse {
   models: ModelVerificationStatus;
 }
 
+export interface PaymentConfigInfo {
+  freeDailyLimit: number;
+  proDailyLimit: number;
+  proPricePkr: number;
+  proDurationDays: number;
+  jazzcash: {
+    number: string;
+    title: string;
+  };
+  easypaisa: {
+    number: string;
+    title: string;
+  };
+  bank: {
+    bankName: string;
+    accountNumber: string;
+    iban: string;
+    title: string;
+  };
+}
+
 export interface ApiErrorPayload {
   code:
     | 'UNAUTHORIZED'

@@ -42,7 +42,7 @@ test('buildUntrustedContextBlock encloses excerpts in explicit delimiters and ne
   assert.equal(block.match(/<\/UNTRUSTED_DOCUMENT_DATA>/g)?.length, 1);
 });
 
-test('validateQaModelOutput accepts valid grounded response and hydrates documentTitle', () => {
+test('validateQaModelOutput accepts valid grounded response, hydrates documentTitle, and deduplicates by (documentId, page)', () => {
   const raw = JSON.stringify({
     found: true,
     answer: 'Deadlock requires mutual exclusion, hold and wait, no preemption, and circular wait.',
@@ -51,6 +51,11 @@ test('validateQaModelOutput accepts valid grounded response and hydrates documen
         documentId: '11111111-1111-4111-8111-111111111111',
         page: 12,
         quote: 'Deadlock requires four Coffman conditions',
+      },
+      {
+        documentId: '11111111-1111-4111-8111-111111111111',
+        page: 12,
+        quote: 'mutual exclusion, hold and wait, no preemption',
       },
     ],
   });

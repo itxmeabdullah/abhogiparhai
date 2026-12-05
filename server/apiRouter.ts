@@ -1,4 +1,4 @@
-import type { Course, HealthResponse, UsageSummary } from '../src/types/domain.ts';
+import type { Course, HealthResponse } from '../src/types/domain.ts';
 import { getServerEnv, isAdminEmail, isSupabaseServerConfigured } from './env.ts';
 import {
   getModelVerificationStatus,
@@ -12,16 +12,11 @@ import {
   type ApiResponse,
 } from './http.ts';
 import { handleDocumentRoutes } from './documentsApi.ts';
+import { getPaymentConfigInfo, handlePaymentRoutes } from './paymentsApi.ts';
+import { getUsageSummary } from './quota.ts';
 import { handleQaRoutes } from './rag.ts';
 import { handleQuizRoutes } from './quizApi.ts';
-import { authenticateRequest, type AuthenticatedContext } from './supabase.ts';
-
-const FREE_DAILY_LIMIT = 5;
-const PRO_DAILY_LIMIT = 100;
-
-function todayUtcDate(): string {
-  return new Date().toISOString().slice(0, 10);
-}
+import { authenticateRequest } from './supabase.ts';
 
 function normalizeApiPath(rawPath: string): string {
   let clean = rawPath.split('?')[0] ?? '/';
@@ -37,58 +32,6 @@ function normalizeApiPath(rawPath: string): string {
     clean = clean.slice(0, -1);
   }
   return clean;
-}
-
-async function fetchUsageSummary(ctx: AuthenticatedContext): Promise<UsageSummary> {
-  const day = todayUtcDate();
-
-  const [usageRes, subRes] = await Promise.all([
-    ctx.userClient
-      .from('usage')
-      .select('count')
-      .eq('user_id', ctx.userId)
-      .eq('day', day)
-      .maybeSingle(),
-    ctx.userClient
-      .from('subscriptions')
-      .select('plan, paid_until')
-      .eq('user_id', ctx.userId)
-      .maybeSingle(),
-  ]);
-
-  if (usageRes.error) {
-    throw new ApiHttpError(
-      500,
-      'INTERNAL_ERROR',
-      'Unable to read daily usage record. Ensure database migrations have been applied.',
-      true,
-    );
-  }
-
-  if (subRes.error) {
-    throw new ApiHttpError(
-      500,
-      'INTERNAL_ERROR',
-      'Unable to read subscription status. Ensure database migrations have been applied.',
-      true,
-    );
-  }
-
-  const paidUntil = subRes.data?.paid_until ?? null;
-  const isPaidActive =
-    paidUntil !== null && new Date(paidUntil).getTime() > Date.now();
-  const plan = isPaidActive ? 'pro' : 'free';
-  const limit = plan === 'pro' ? PRO_DAILY_LIMIT : FREE_DAILY_LIMIT;
-  const used = typeof usageRes.data?.count === 'number' ? usageRes.data.count : 0;
-
-  return {
-    day,
-    used,
-    limit,
-    remaining: Math.max(0, limit - used),
-    plan,
-    paidUntil: isPaidActive ? paidUntil : null,
-  };
 }
 
 function mapCourseRow(row: {
@@ -133,11 +76,15 @@ export async function handleApiRequest(req: ApiRequest): Promise<ApiResponse> {
       return jsonResponse(200, payload);
     }
 
+    if (method === 'GET' && path === '/payments/config') {
+      return jsonResponse(200, { config: getPaymentConfigInfo() });
+    }
+
     // All non-health endpoints require a verified Supabase JWT.
     const auth = await authenticateRequest(req);
 
     if (method === 'GET' && path === '/me') {
-      const usage = await fetchUsageSummary(auth);
+      const usage = await getUsageSummary(auth);
       return jsonResponse(200, {
         user: {
           id: auth.userId,
@@ -269,6 +216,11 @@ export async function handleApiRequest(req: ApiRequest): Promise<ApiResponse> {
     const quizResponse = await handleQuizRoutes(method, path, req, auth);
     if (quizResponse) {
       return quizResponse;
+    }
+
+    const paymentResponse = await handlePaymentRoutes(method, path, req, auth);
+    if (paymentResponse) {
+      return paymentResponse;
     }
 
     return jsonResponse(404, {

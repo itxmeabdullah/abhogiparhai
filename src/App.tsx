@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
+import { AdminPage } from './components/AdminPage';
 import { AuthGateLanding } from './components/AuthGateLanding';
 import { FoundationsWorkspace } from './components/FoundationsWorkspace';
+import { PricingPage } from './components/PricingPage';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { ToastProvider } from './components/ToastProvider';
 import { TopNav } from './components/TopNav';
@@ -61,7 +63,7 @@ function AppContent() {
       });
   }, []);
 
-  useEffect(() => {
+  const refreshProfile = useCallback(() => {
     if (!auth.user) {
       setUsage(null);
       setIsAdmin(false);
@@ -83,6 +85,10 @@ function AppContent() {
       });
   }, [auth.user]);
 
+  useEffect(() => {
+    refreshProfile();
+  }, [refreshProfile]);
+
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A]">
       <TopNav
@@ -103,35 +109,27 @@ function AppContent() {
               userEmail={auth.user.email}
               usage={usage}
               health={health}
+              onUsageChange={setUsage}
+              onNavigatePricing={() => navigate('pricing')}
             />
           )}
         </ProtectedRoute>
       )}
 
       {currentView === 'pricing' && (
-        <main className="mx-auto max-w-4xl px-4 py-12 sm:px-6">
-          <h1 className="text-3xl font-bold tracking-tight text-slate-900">
-            Simple, honest plans
-          </h1>
-          <p className="mt-2 text-sm text-slate-600">
-            Free accounts include 5 grounded questions per day. Manual JazzCash,
-            Easypaisa, and bank transfer submission flow will be wired in Batch 4.
-          </p>
-        </main>
+        <PricingPage
+          auth={auth}
+          usage={usage}
+          onUsageChange={setUsage}
+        />
       )}
 
       {currentView === 'admin' && (
         <ProtectedRoute auth={auth}>
-          <main className="mx-auto max-w-4xl px-4 py-12 sm:px-6">
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-              Admin Payment Approvals
-            </h1>
-            <p className="mt-2 text-sm text-slate-600">
-              {isAdmin
-                ? 'Admin access verified via ADMIN_EMAILS. Receipt inspection and approval controls will be added in Batch 4.'
-                : 'Your account is not listed in ADMIN_EMAILS on the server.'}
-            </p>
-          </main>
+          <AdminPage
+            isAdmin={isAdmin}
+            onApprovedRefresh={refreshProfile}
+          />
         </ProtectedRoute>
       )}
     </div>

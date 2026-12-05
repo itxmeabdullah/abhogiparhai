@@ -8,7 +8,12 @@ import {
   Send,
 } from 'lucide-react';
 import { apiFetch, ClientApiError } from '../lib/apiClient';
-import type { Citation, GroundedAnswer, StudyDocument } from '../types/domain';
+import type {
+  Citation,
+  GroundedAnswer,
+  StudyDocument,
+  UsageSummary,
+} from '../types/domain';
 import { useToast } from './ToastProvider';
 
 interface QaTurn {
@@ -17,6 +22,7 @@ interface QaTurn {
   status: 'loading' | 'done' | 'error';
   result?: GroundedAnswer;
   error?: string;
+  limitReached?: boolean;
 }
 
 interface QaPanelProps {
@@ -24,6 +30,8 @@ interface QaPanelProps {
   documents: StudyDocument[];
   onInspectCitation: (citation: Citation) => void;
   onJumpToDocuments: () => void;
+  onUsageChange: (usage: UsageSummary) => void;
+  onNavigatePricing: () => void;
 }
 
 export function QaPanel({
@@ -31,6 +39,8 @@ export function QaPanel({
   documents,
   onInspectCitation,
   onJumpToDocuments,
+  onUsageChange,
+  onNavigatePricing,
 }: QaPanelProps) {
   const { pushToast } = useToast();
   const [question, setQuestion] = useState<string>('');
@@ -72,39 +82,53 @@ export function QaPanel({
       const activeFilter = selectedDocIds.filter((id) =>
         readyDocs.some((d) => d.id === id),
       );
-      const data = await apiFetch<{ result: GroundedAnswer }>(
-        `/api/courses/${courseId}/ask`,
-        {
-          method: 'POST',
-          body: {
-            question: trimmed,
-            documentIds: activeFilter.length > 0 ? activeFilter : undefined,
-          },
+      const data = await apiFetch<{
+        result: GroundedAnswer;
+        usage?: UsageSummary;
+      }>(`/api/courses/${courseId}/ask`, {
+        method: 'POST',
+        body: {
+          question: trimmed,
+          documentIds: activeFilter.length > 0 ? activeFilter : undefined,
         },
-      );
+      });
+
+      if (data.usage) {
+        onUsageChange(data.usage);
+      }
 
       setTurns((prev) =>
         prev.map((t) =>
           t.id === turnId
-            ? { ...t, status: 'done', result: data.result, error: undefined }
+            ? {
+                ...t,
+                status: 'done',
+                result: data.result,
+                error: undefined,
+                limitReached: false,
+              }
             : t,
         ),
       );
     } catch (err: unknown) {
+      const isLimitReached =
+        err instanceof ClientApiError && err.code === 'DAILY_LIMIT_REACHED';
       const message =
         err instanceof ClientApiError
           ? err.message
           : 'Failed to retrieve a grounded answer.';
       setTurns((prev) =>
         prev.map((t) =>
-          t.id === turnId ? { ...t, status: 'error', error: message } : t,
+          t.id === turnId
+            ? { ...t, status: 'error', error: message, limitReached: isLimitReached }
+            : t,
         ),
       );
       pushToast({
-        tone: 'error',
-        title: 'Question failed',
+        tone: isLimitReached ? 'warning' : 'error',
+        title: isLimitReached ? 'Daily question limit reached' : 'Question failed',
         description: message,
-        onRetry: () => void askQuestion(trimmed, turnId),
+        onRetry: isLimitReached ? undefined : () => void askQuestion(trimmed, turnId),
       });
     } finally {
       setBusy(false);
@@ -215,21 +239,40 @@ export function QaPanel({
               {turn.status === 'error' && (
                 <div
                   role="alert"
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50/60 p-3.5 text-xs text-red-900"
+                  className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3.5 text-xs ${
+                    turn.limitReached
+                      ? 'border-amber-200 bg-amber-50/70 text-amber-950'
+                      : 'border-red-200 bg-red-50/60 text-red-900'
+                  }`}
                 >
                   <div className="flex items-start gap-2">
-                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" aria-hidden="true" />
+                    <AlertCircle
+                      className={`mt-0.5 h-4 w-4 shrink-0 ${
+                        turn.limitReached ? 'text-amber-600' : 'text-red-600'
+                      }`}
+                      aria-hidden="true"
+                    />
                     <span>{turn.error}</span>
                   </div>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void askQuestion(turn.question, turn.id)}
-                    className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-md border border-red-200 bg-white px-3 py-1 font-medium text-red-800 hover:bg-red-50"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                    Retry
-                  </button>
+                  {turn.limitReached ? (
+                    <button
+                      type="button"
+                      onClick={onNavigatePricing}
+                      className="inline-flex min-h-[36px] shrink-0 items-center rounded-md bg-emerald-600 px-3 py-1 font-medium text-white hover:bg-emerald-700"
+                    >
+                      Upgrade to Pro
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void askQuestion(turn.question, turn.id)}
+                      className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-md border border-red-200 bg-white px-3 py-1 font-medium text-red-800 hover:bg-red-50"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                      Retry
+                    </button>
+                  )}
                 </div>
               )}
 

@@ -15,16 +15,27 @@ test('model config exposes verified non-deprecated Gemini model IDs', () => {
   }
 });
 
-test('classifyGeminiError distinguishes invalid key and rate limit honestly', () => {
+test('classifyGeminiError distinguishes invalid key, 429 rate limits, and raw JSON 503 errors honestly', () => {
   const invalid = classifyGeminiError(new Error('API_KEY_INVALID: bad key'));
   assert.equal(invalid.code, 'GEMINI_KEY_INVALID');
   assert.equal(invalid.status, 401);
   assert.equal(invalid.retryable, false);
 
-  const rateLimited = classifyGeminiError(new Error('429 RESOURCE_EXHAUSTED'));
+  const rateLimited = classifyGeminiError(
+    new Error('{"error":{"code":429,"message":"Quota exceeded","status":"RESOURCE_EXHAUSTED"}}'),
+  );
   assert.equal(rateLimited.code, 'RATE_LIMIT');
   assert.equal(rateLimited.status, 429);
   assert.equal(rateLimited.retryable, true);
+  assert.ok(!rateLimited.message.includes('{"error"'));
+
+  const busy503 = classifyGeminiError(
+    new Error('{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}'),
+  );
+  assert.equal(busy503.code, 'UPSTREAM_ERROR');
+  assert.equal(busy503.status, 503);
+  assert.equal(busy503.retryable, true);
+  assert.ok(!busy503.message.includes('{"error"'));
 });
 
 test('protected /api/courses rejects unauthenticated requests with 401 or 503', async () => {

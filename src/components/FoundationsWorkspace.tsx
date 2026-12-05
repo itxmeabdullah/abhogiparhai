@@ -22,12 +22,16 @@ interface FoundationsWorkspaceProps {
   userEmail: string;
   usage: UsageSummary | null;
   health: HealthResponse | null;
+  onUsageChange: (usage: UsageSummary) => void;
+  onNavigatePricing: () => void;
 }
 
 export function FoundationsWorkspace({
   userEmail,
   usage,
   health,
+  onUsageChange,
+  onNavigatePricing,
 }: FoundationsWorkspaceProps) {
   const { pushToast } = useToast();
   const [courses, setCourses] = useState<Course[]>([]);
@@ -412,6 +416,8 @@ export function FoundationsWorkspace({
             documents={documents}
             onInspectCitation={setActiveCitation}
             onJumpToDocuments={() => setActiveTab('documents')}
+            onUsageChange={onUsageChange}
+            onNavigatePricing={onNavigatePricing}
           />
         ) : activeTab === 'quiz' ? (
           <QuizPanel

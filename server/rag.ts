@@ -4,6 +4,7 @@ import type { GroundedAnswer } from '../src/types/domain.ts';
 import { embedTexts } from './embeddings.ts';
 import { classifyGeminiError, createGeminiClient } from './gemini.ts';
 import { ApiHttpError, jsonResponse, type ApiRequest, type ApiResponse } from './http.ts';
+import { assertWithinDailyQuota, consumeDailyQuestion } from './quota.ts';
 import type { AuthenticatedContext } from './supabase.ts';
 import {
   buildUntrustedContextBlock,
@@ -160,6 +161,9 @@ export async function handleQaRoutes(
     );
   }
 
+  // Enforce server-side daily limit strictly before any embedding or Gemini call.
+  const currentQuota = await assertWithinDailyQuota(auth);
+
   // Short-circuit immediately when corpus is empty — zero model calls, zero fabrication.
   let chunkCountQuery = auth.userClient
     .from('chunks')
@@ -238,6 +242,7 @@ export async function handleQaRoutes(
 
   // Short-circuit when retrieval confidence is below threshold — zero generative model call.
   if (chunks.length === 0 || topSimilarity === null || topSimilarity < MIN_RETRIEVAL_SIMILARITY) {
+    const updatedUsage = await consumeDailyQuestion(auth, currentQuota);
     const lowConfResult: GroundedAnswer = {
       found: false,
       answer: NOT_FOUND_MESSAGE,
@@ -245,7 +250,7 @@ export async function handleQaRoutes(
       retrievedChunks: chunks.length,
       topSimilarity,
     };
-    return jsonResponse(200, { result: lowConfResult });
+    return jsonResponse(200, { result: lowConfResult, usage: updatedUsage });
   }
 
   // Keep only excerpts reasonably close to top match to reduce noise.
@@ -255,5 +260,6 @@ export async function handleQaRoutes(
   const selectedChunks = filteredChunks.length > 0 ? filteredChunks : chunks.slice(0, 4);
 
   const result = await generateValidatedQa(question, selectedChunks);
-  return jsonResponse(200, { result });
+  const updatedUsage = await consumeDailyQuestion(auth, currentQuota);
+  return jsonResponse(200, { result, usage: updatedUsage });
 }

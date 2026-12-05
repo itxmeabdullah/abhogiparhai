@@ -135,43 +135,120 @@ export function getActiveEmbeddingModel(): string {
   return cachedVerification.activeEmbeddingModel || MODEL_CONFIG.embeddingModel;
 }
 
+interface ExtractedGeminiErrorInfo {
+  statusCode: number | null;
+  statusText: string;
+  cleanMessage: string;
+}
+
+function extractGeminiErrorInfo(err: unknown): ExtractedGeminiErrorInfo {
+  const raw = err instanceof Error ? err.message : String(err);
+  let statusCode: number | null =
+    typeof (err as { status?: unknown })?.status === 'number'
+      ? ((err as { status: number }).status)
+      : null;
+  let statusText = '';
+  let cleanMessage = raw.trim();
+
+  // Attempt to parse raw JSON or embedded JSON inside SDK error strings
+  const jsonStart = raw.indexOf('{');
+  const jsonEnd = raw.lastIndexOf('}');
+  if (jsonStart !== -1 && jsonEnd > jsonStart) {
+    try {
+      const parsed = JSON.parse(raw.slice(jsonStart, jsonEnd + 1)) as {
+        error?: { code?: unknown; status?: unknown; message?: unknown };
+        code?: unknown;
+        status?: unknown;
+        message?: unknown;
+      };
+      const inner = parsed.error ?? parsed;
+      if (typeof inner.code === 'number') {
+        statusCode = inner.code;
+      }
+      if (typeof inner.status === 'string') {
+        statusText = inner.status;
+      }
+      if (typeof inner.message === 'string' && inner.message.trim().length > 0) {
+        cleanMessage = inner.message.trim();
+        // Unwrap double-encoded JSON error message if present
+        if (cleanMessage.startsWith('{') && cleanMessage.endsWith('}')) {
+          try {
+            const nested = JSON.parse(cleanMessage) as {
+              error?: { code?: unknown; status?: unknown; message?: unknown };
+            };
+            if (typeof nested.error?.code === 'number') statusCode = nested.error.code;
+            if (typeof nested.error?.status === 'string') statusText = nested.error.status;
+            if (typeof nested.error?.message === 'string') {
+              cleanMessage = nested.error.message.trim();
+            }
+          } catch {
+            // Keep first-level cleanMessage
+          }
+        }
+      }
+    } catch {
+      // Not valid JSON; keep raw message
+    }
+  }
+
+  return { statusCode, statusText, cleanMessage };
+}
+
 export function classifyGeminiError(err: unknown): ApiHttpError {
   if (err instanceof ApiHttpError) {
     return err;
   }
 
-  const rawMessage = err instanceof Error ? err.message : String(err);
-  const lower = rawMessage.toLowerCase();
+  const { statusCode, statusText, cleanMessage } = extractGeminiErrorInfo(err);
+  const combined = `${statusCode ?? ''} ${statusText} ${cleanMessage}`.toLowerCase();
 
   if (
-    lower.includes('api_key_invalid') ||
-    lower.includes('api key not valid') ||
-    lower.includes('permission_denied') ||
-    lower.includes('403')
+    statusCode === 401 ||
+    statusCode === 403 ||
+    combined.includes('api_key_invalid') ||
+    combined.includes('api key not valid') ||
+    combined.includes('permission_denied')
   ) {
     return new ApiHttpError(
       401,
       'GEMINI_KEY_INVALID',
-      'The server GEMINI_API_KEY is invalid or lacks permission. Please verify the key in server environment settings.',
+      'The server Gemini API key is invalid or lacks permission. Please verify GEMINI_API_KEY in server environment settings.',
       false,
     );
   }
 
   if (
-    lower.includes('resource_exhausted') ||
-    lower.includes('429') ||
-    lower.includes('quota') ||
-    lower.includes('rate limit')
+    statusCode === 429 ||
+    combined.includes('resource_exhausted') ||
+    combined.includes('quota') ||
+    combined.includes('rate limit') ||
+    combined.includes('too many requests')
   ) {
     return new ApiHttpError(
       429,
       'RATE_LIMIT',
-      'Gemini API rate limit reached (429). Please wait a moment and retry.',
+      'Gemini API rate limit reached (429). Please wait a few seconds and click Retry.',
       true,
     );
   }
 
-  if (lower.includes('not_found') || lower.includes('404')) {
+  if (
+    statusCode === 503 ||
+    statusCode === 504 ||
+    combined.includes('unavailable') ||
+    combined.includes('overloaded') ||
+    combined.includes('high demand') ||
+    combined.includes('temporarily unavailable')
+  ) {
+    return new ApiHttpError(
+      503,
+      'UPSTREAM_ERROR',
+      'Gemini is experiencing high demand right now (503). Please wait a few seconds and click Retry.',
+      true,
+    );
+  }
+
+  if (statusCode === 404 || combined.includes('not_found')) {
     return new ApiHttpError(
       502,
       'UPSTREAM_ERROR',
@@ -180,10 +257,15 @@ export function classifyGeminiError(err: unknown): ApiHttpError {
     );
   }
 
+  const safeSummary =
+    cleanMessage.startsWith('{') || cleanMessage.length === 0
+      ? 'The AI service returned an unexpected error. Please retry in a moment.'
+      : cleanMessage.slice(0, 180);
+
   return new ApiHttpError(
     502,
     'UPSTREAM_ERROR',
-    `Gemini request failed: ${rawMessage.slice(0, 220)}`,
+    `Gemini request failed: ${safeSummary}`,
     true,
   );
 }

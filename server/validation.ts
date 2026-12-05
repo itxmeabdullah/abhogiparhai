@@ -141,7 +141,7 @@ export function validateQaModelOutput(
   for (const rawCit of obj.citations) {
     const validated = validateCitationObject(rawCit, allowedSources);
     if (!validated) continue;
-    const dedupeKey = `${validated.documentId}:${validated.page}:${validated.quote.slice(0, 48)}`;
+    const dedupeKey = `${validated.documentId}:${validated.page}`;
     if (!seenKeys.has(dedupeKey)) {
       seenKeys.add(dedupeKey);
       validCitations.push(validated);
