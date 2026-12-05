@@ -1,5 +1,13 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { FolderPlus, Trash2 } from 'lucide-react';
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type FormEvent,
+} from 'react';
+import { ChevronDown, ChevronUp, FolderPlus, Search, Trash2 } from 'lucide-react';
 import { useDocumentIngestion } from '../hooks/useDocumentIngestion';
 import { apiFetch, ClientApiError } from '../lib/apiClient';
 import type {
@@ -9,12 +17,35 @@ import type {
   StudyDocument,
   UsageSummary,
 } from '../types/domain';
-import { DocumentInspectionModal } from './DocumentInspectionModal';
 import { DocumentList } from './DocumentList';
 import { DocumentUploader } from './DocumentUploader';
 import { QaPanel } from './QaPanel';
-import { QuizPanel } from './QuizPanel';
 import { useToast } from './ToastProvider';
+
+const LazyQuizPanel = lazy(() =>
+  import('./QuizPanel').then((m) => ({ default: m.QuizPanel })),
+);
+
+const LazyDocumentInspectionModal = lazy(() =>
+  import('./DocumentInspectionModal').then((m) => ({
+    default: m.DocumentInspectionModal,
+  })),
+);
+
+const LazyCommandSearchModal = lazy(() =>
+  import('./CommandSearchModal').then((m) => ({
+    default: m.CommandSearchModal,
+  })),
+);
+
+function PanelSkeleton() {
+  return (
+    <div aria-busy="true" className="space-y-3 py-2">
+      <div className="h-24 animate-pulse rounded-xl border border-slate-200 bg-slate-50" />
+      <div className="h-32 animate-pulse rounded-xl border border-slate-200 bg-slate-50" />
+    </div>
+  );
+}
 
 type WorkspaceTab = 'qa' | 'quiz' | 'documents';
 
@@ -39,6 +70,8 @@ export function FoundationsWorkspace({
   const [documents, setDocuments] = useState<StudyDocument[]>([]);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('qa');
   const [activeCitation, setActiveCitation] = useState<Citation | null>(null);
+  const [searchOpen, setSearchOpen] = useState<boolean>(false);
+  const [mobileCoursesOpen, setMobileCoursesOpen] = useState<boolean>(false);
   const [loadingCourses, setLoadingCourses] = useState<boolean>(true);
   const [loadingDocs, setLoadingDocs] = useState<boolean>(false);
   const [submittingCourse, setSubmittingCourse] = useState<boolean>(false);
@@ -107,6 +140,18 @@ export function FoundationsWorkspace({
     void loadDocuments(selectedCourseId);
   }, [selectedCourseId, loadDocuments]);
 
+  // Global Ctrl+K / Cmd+K quick search
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const handleDocumentMutated = useCallback((doc: StudyDocument) => {
     setDocuments((prev) => {
       const exists = prev.some((d) => d.id === doc.id);
@@ -149,6 +194,7 @@ export function FoundationsWorkspace({
       setCourses((prev) => [data.course, ...prev]);
       setSelectedCourseId(data.course.id);
       setActiveTab('documents');
+      setMobileCoursesOpen(false);
       setTitle('');
       setCode('');
       pushToast({
@@ -169,75 +215,164 @@ export function FoundationsWorkspace({
     }
   };
 
-  const handleDeleteCourse = async (course: Course) => {
-    try {
-      await apiFetch<{ deleted: boolean }>(`/api/courses/${course.id}`, {
-        method: 'DELETE',
-      });
-      setCourses((prev) => {
-        const next = prev.filter((item) => item.id !== course.id);
-        setSelectedCourseId((current) =>
-          current === course.id ? next[0]?.id ?? null : current,
+  const handleDeleteCourse = useCallback(
+    async (course: Course) => {
+      try {
+        await apiFetch<{ deleted: boolean }>(`/api/courses/${course.id}`, {
+          method: 'DELETE',
+        });
+        setCourses((prev) => {
+          const next = prev.filter((item) => item.id !== course.id);
+          setSelectedCourseId((current) =>
+            current === course.id ? next[0]?.id ?? null : current,
+          );
+          return next;
+        });
+        pushToast({
+          tone: 'info',
+          title: 'Course deleted',
+          description: `${course.title} was removed.`,
+        });
+      } catch (err: unknown) {
+        pushToast({
+          tone: 'error',
+          title: 'Delete failed',
+          description:
+            err instanceof ClientApiError ? err.message : 'Unexpected error.',
+        });
+      }
+    },
+    [pushToast],
+  );
+
+  const handleDeleteDocument = useCallback(
+    async (doc: StudyDocument) => {
+      try {
+        await apiFetch<{ deleted: boolean }>(`/api/documents/${doc.id}`, {
+          method: 'DELETE',
+        });
+        setDocuments((prev) => prev.filter((item) => item.id !== doc.id));
+        setCourses((prev) =>
+          prev.map((c) =>
+            c.id === doc.courseId
+              ? { ...c, documentCount: Math.max(0, (c.documentCount ?? 1) - 1) }
+              : c,
+          ),
         );
-        return next;
-      });
-      pushToast({
-        tone: 'info',
-        title: 'Course deleted',
-        description: `${course.title} was removed.`,
-      });
-    } catch (err: unknown) {
-      pushToast({
-        tone: 'error',
-        title: 'Delete failed',
-        description:
-          err instanceof ClientApiError ? err.message : 'Unexpected error.',
-      });
-    }
-  };
+        pushToast({
+          tone: 'info',
+          title: 'Document deleted',
+          description: `${doc.title} and its indexed chunks were removed.`,
+        });
+      } catch (err: unknown) {
+        pushToast({
+          tone: 'error',
+          title: 'Could not delete document',
+          description:
+            err instanceof ClientApiError ? err.message : 'Unexpected error.',
+        });
+      }
+    },
+    [pushToast],
+  );
 
-  const handleDeleteDocument = async (doc: StudyDocument) => {
-    try {
-      await apiFetch<{ deleted: boolean }>(`/api/documents/${doc.id}`, {
-        method: 'DELETE',
-      });
-      setDocuments((prev) => prev.filter((item) => item.id !== doc.id));
-      setCourses((prev) =>
-        prev.map((c) =>
-          c.id === doc.courseId
-            ? { ...c, documentCount: Math.max(0, (c.documentCount ?? 1) - 1) }
-            : c,
-        ),
-      );
-      pushToast({
-        tone: 'info',
-        title: 'Document deleted',
-        description: `${doc.title} and its indexed chunks were removed.`,
-      });
-    } catch (err: unknown) {
-      pushToast({
-        tone: 'error',
-        title: 'Could not delete document',
-        description:
-          err instanceof ClientApiError ? err.message : 'Unexpected error.',
-      });
-    }
-  };
+  const handleJumpToDocuments = useCallback(() => {
+    setActiveTab('documents');
+  }, []);
 
-  const activeCourse = courses.find((c) => c.id === selectedCourseId) ?? null;
-  const readyDocCount = documents.filter((d) => d.status === 'ready').length;
-  const needsOcrCount = documents.filter((d) => d.scannedPages.length > 0).length;
+  const handleSelectCourseFromSearch = useCallback((courseId: string) => {
+    setSelectedCourseId(courseId);
+    setMobileCoursesOpen(false);
+  }, []);
+
+  const handleSelectDocumentFromSearch = useCallback((doc: StudyDocument) => {
+    setSelectedCourseId(doc.courseId);
+    setMobileCoursesOpen(false);
+    if (doc.status === 'ready') {
+      setActiveCitation({
+        documentId: doc.id,
+        documentTitle: doc.title,
+        page: 1,
+        quote: '',
+      });
+    } else {
+      setActiveTab('documents');
+    }
+  }, []);
+
+  const activeCourse = useMemo(
+    () => courses.find((c) => c.id === selectedCourseId) ?? null,
+    [courses, selectedCourseId],
+  );
+
+  const readyDocCount = useMemo(
+    () => documents.filter((d) => d.status === 'ready').length,
+    [documents],
+  );
+
+  const needsOcrCount = useMemo(
+    () => documents.filter((d) => d.scannedPages.length > 0).length,
+    [documents],
+  );
 
   return (
-    <main className="mx-auto grid max-w-7xl gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[272px_1fr]">
-      {/* Sidebar: Courses */}
-      <aside className="rounded-xl border border-slate-200 bg-white p-4">
-        <div className="flex items-center justify-between">
+    <main className="mx-auto grid max-w-7xl gap-4 px-3 py-4 sm:gap-6 sm:px-6 sm:py-6 lg:grid-cols-[272px_1fr]">
+      {/* Mobile-only compact course & search controls so study tabs stay above the fold */}
+      <div className="flex items-center gap-2 lg:hidden">
+        <button
+          type="button"
+          aria-expanded={mobileCoursesOpen}
+          onClick={() => setMobileCoursesOpen((prev) => !prev)}
+          className="flex min-h-[44px] min-w-0 flex-1 items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-left text-sm font-medium text-slate-900"
+        >
+          <span className="truncate">
+            {activeCourse ? activeCourse.title : `Courses (${courses.length})`}
+          </span>
+          {mobileCoursesOpen ? (
+            <ChevronUp className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
+          ) : (
+            <ChevronDown className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          aria-label="Search courses and PDFs"
+          onClick={() => setSearchOpen(true)}
+          className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+        >
+          <Search className="h-4 w-4" aria-hidden="true" />
+          <span>Search</span>
+        </button>
+      </div>
+
+      {/* Sidebar: Courses (collapsible on mobile, always visible on desktop) */}
+      <aside
+        className={`${
+          mobileCoursesOpen ? 'block' : 'hidden'
+        } rounded-xl border border-slate-200 bg-white p-4 lg:block`}
+      >
+        <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-slate-900">Your courses</h2>
           <span className="font-mono text-xs text-slate-500 tabular-nums">
             {courses.length}
           </span>
         </div>
+
+        {/* Desktop quick search trigger */}
+        <button
+          type="button"
+          onClick={() => setSearchOpen(true)}
+          className="mt-3 hidden min-h-[40px] w-full items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-500 transition-colors hover:border-slate-300 hover:bg-white hover:text-slate-800 lg:flex"
+        >
+          <span className="inline-flex items-center gap-2">
+            <Search className="h-3.5 w-3.5" aria-hidden="true" />
+            Search courses &amp; PDFs
+          </span>
+          <kbd className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-500">
+            Ctrl K
+          </kbd>
+        </button>
 
         <form onSubmit={(e) => void handleCreateCourse(e)} className="mt-4 space-y-2.5">
           <div>
@@ -252,7 +387,7 @@ export function FoundationsWorkspace({
               placeholder="e.g. Operating Systems"
               required
               maxLength={140}
-              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none"
+              className="min-h-[40px] w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none"
             />
           </div>
           <div className="flex gap-2">
@@ -266,7 +401,7 @@ export function FoundationsWorkspace({
               onChange={(e) => setCode(e.target.value)}
               placeholder="CS-301 (optional)"
               maxLength={32}
-              className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none"
+              className="min-h-[40px] min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none"
             />
             <button
               type="submit"
@@ -297,7 +432,10 @@ export function FoundationsWorkspace({
                   <li key={course.id} className="flex items-center gap-1">
                     <button
                       type="button"
-                      onClick={() => setSelectedCourseId(course.id)}
+                      onClick={() => {
+                        setSelectedCourseId(course.id);
+                        setMobileCoursesOpen(false);
+                      }}
                       className={`flex min-h-[44px] min-w-0 flex-1 flex-col justify-center rounded-lg px-3 py-2 text-left transition-colors ${
                         selected
                           ? 'bg-emerald-50 text-emerald-950'
@@ -317,7 +455,7 @@ export function FoundationsWorkspace({
                       type="button"
                       aria-label={`Delete course ${course.title}`}
                       onClick={() => void handleDeleteCourse(course)}
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600"
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600"
                     >
                       <Trash2 className="h-4 w-4" aria-hidden="true" />
                     </button>
@@ -330,14 +468,14 @@ export function FoundationsWorkspace({
       </aside>
 
       {/* Main Course Panel */}
-      <section className="space-y-5 rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
+      <section className="min-w-0 space-y-5 rounded-xl border border-slate-200 bg-white p-4 sm:p-6">
         {/* Single grounding status area + workspace tabs */}
-        <div className="flex flex-col gap-4 border-b border-slate-100 pb-4 sm:flex-row sm:items-end sm:justify-between">
+        <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-end sm:justify-between sm:gap-4">
           <div className="min-w-0">
-            <h1 className="truncate text-xl font-semibold text-slate-900">
+            <h1 className="truncate text-lg font-semibold text-slate-900 sm:text-xl">
               {activeCourse ? activeCourse.title : 'Select or create a course'}
             </h1>
-            <p className="mt-1 text-xs text-slate-500">
+            <p className="mt-1 text-xs leading-relaxed text-slate-500">
               {activeCourse ? (
                 <>
                   Grounded on{' '}
@@ -371,13 +509,13 @@ export function FoundationsWorkspace({
             <div
               role="tablist"
               aria-label="Course study mode"
-              className="flex shrink-0 items-center gap-1 rounded-lg bg-slate-100 p-1"
+              className="grid w-full grid-cols-3 gap-1 rounded-lg bg-slate-100 p-1 sm:flex sm:w-auto sm:shrink-0"
             >
               {(
                 [
                   { id: 'qa', label: 'Ask Q&A' },
                   { id: 'quiz', label: 'Quiz' },
-                  { id: 'documents', label: `Documents (${documents.length})` },
+                  { id: 'documents', label: `Docs (${documents.length})` },
                 ] as const
               ).map((tab) => (
                 <button
@@ -386,7 +524,7 @@ export function FoundationsWorkspace({
                   type="button"
                   aria-selected={activeTab === tab.id}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`min-h-[36px] shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                  className={`min-h-[40px] shrink-0 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors sm:min-h-[36px] sm:px-3 ${
                     activeTab === tab.id
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -400,9 +538,17 @@ export function FoundationsWorkspace({
         </div>
 
         {!activeCourse ? (
-          <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-6 text-sm text-slate-600">
-            Create a course in the sidebar to upload lecture slides, notes, and past
-            papers.
+          <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-5 text-sm text-slate-600">
+            <p>
+              Create a course to upload your lecture slides, handouts, and past papers.
+            </p>
+            <button
+              type="button"
+              onClick={() => setMobileCoursesOpen(true)}
+              className="mt-3 inline-flex min-h-[44px] items-center rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700 lg:hidden"
+            >
+              Create your first course
+            </button>
             {health && !health.geminiConfigured && (
               <p className="mt-2 text-xs text-amber-800">
                 Note: Server GEMINI_API_KEY is not configured yet.
@@ -415,18 +561,20 @@ export function FoundationsWorkspace({
             courseId={activeCourse.id}
             documents={documents}
             onInspectCitation={setActiveCitation}
-            onJumpToDocuments={() => setActiveTab('documents')}
+            onJumpToDocuments={handleJumpToDocuments}
             onUsageChange={onUsageChange}
             onNavigatePricing={onNavigatePricing}
           />
         ) : activeTab === 'quiz' ? (
-          <QuizPanel
-            key={`quiz-${activeCourse.id}`}
-            courseId={activeCourse.id}
-            documents={documents}
-            onInspectCitation={setActiveCitation}
-            onJumpToDocuments={() => setActiveTab('documents')}
-          />
+          <Suspense fallback={<PanelSkeleton />}>
+            <LazyQuizPanel
+              key={`quiz-${activeCourse.id}`}
+              courseId={activeCourse.id}
+              documents={documents}
+              onInspectCitation={setActiveCitation}
+              onJumpToDocuments={handleJumpToDocuments}
+            />
+          </Suspense>
         ) : (
           <div className="space-y-6">
             <DocumentUploader
@@ -457,10 +605,28 @@ export function FoundationsWorkspace({
         )}
       </section>
 
-      <DocumentInspectionModal
-        citation={activeCitation}
-        onClose={() => setActiveCitation(null)}
-      />
+      {activeCitation && (
+        <Suspense fallback={null}>
+          <LazyDocumentInspectionModal
+            citation={activeCitation}
+            onClose={() => setActiveCitation(null)}
+          />
+        </Suspense>
+      )}
+
+      {searchOpen && (
+        <Suspense fallback={null}>
+          <LazyCommandSearchModal
+            open={searchOpen}
+            courses={courses}
+            documents={documents}
+            activeCourseId={selectedCourseId}
+            onClose={() => setSearchOpen(false)}
+            onSelectCourse={handleSelectCourseFromSearch}
+            onSelectDocument={handleSelectDocumentFromSearch}
+          />
+        </Suspense>
+      )}
     </main>
   );
 }

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { memo, useRef, useState } from 'react';
 import { AlertTriangle, FileText, Loader2, ScanText, Trash2 } from 'lucide-react';
 import type { OcrProgressState } from '../hooks/useDocumentIngestion';
 import type { StudyDocument } from '../types/domain';
@@ -20,7 +20,7 @@ function formatScannedSummary(pages: readonly number[]): string {
   return `${pages.slice(0, 6).join(', ')} +${pages.length - 6} more`;
 }
 
-export function DocumentList({
+export const DocumentList = memo(function DocumentList({
   documents,
   loading,
   ocrProgress,
@@ -186,7 +186,7 @@ export function DocumentList({
                   aria-label={`Delete document ${doc.title}`}
                   disabled={isRunningOcr}
                   onClick={() => onDeleteDocument(doc)}
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-40"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-40"
                 >
                   <Trash2 className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -197,4 +197,4 @@ export function DocumentList({
       </ul>
     </div>
   );
-}
+});

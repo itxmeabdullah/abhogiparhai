@@ -162,10 +162,12 @@ export function DocumentInspectionModal({
         </div>
 
         {/* Cited quote reference */}
-        <div className="border-b border-slate-100 bg-emerald-50/50 px-5 py-3 text-xs text-emerald-950">
-          <span className="font-medium text-emerald-800">Cited excerpt (p. {citation.page}): </span>
-          <span>“{citation.quote}”</span>
-        </div>
+        {citation.quote.trim().length > 0 && (
+          <div className="border-b border-slate-100 bg-emerald-50/50 px-5 py-3 text-xs text-emerald-950">
+            <span className="font-medium text-emerald-800">Cited excerpt (p. {citation.page}): </span>
+            <span>“{citation.quote}”</span>
+          </div>
+        )}
 
         {/* Page content */}
         <div className="min-h-[260px] flex-1 overflow-y-auto px-5 py-5">

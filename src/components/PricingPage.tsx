@@ -237,9 +237,15 @@ export function PricingPage({ auth, usage, onUsageChange }: PricingPageProps) {
     }
   };
 
-  const hasJazzCash = Boolean(config?.jazzcash.number);
-  const hasEasypaisa = Boolean(config?.easypaisa.number);
-  const hasBank = Boolean(config?.bank.accountNumber || config?.bank.iban);
+  const isConfiguredVal = (val?: string) => {
+    const trimmed = (val ?? '').trim();
+    return trimmed.length > 0 && trimmed !== '-' && trimmed.toLowerCase() !== 'n/a';
+  };
+
+  const hasJazzCash = isConfiguredVal(config?.jazzcash.number);
+  const hasEasypaisa = isConfiguredVal(config?.easypaisa.number);
+  const hasBank =
+    isConfiguredVal(config?.bank.accountNumber) || isConfiguredVal(config?.bank.iban);
   const anyChannelConfigured = hasJazzCash || hasEasypaisa || hasBank;
 
   return (
@@ -261,11 +267,10 @@ export function PricingPage({ auth, usage, onUsageChange }: PricingPageProps) {
           <div>
             <p className="text-xs font-medium text-slate-500">For everyday revision</p>
             <h2 className="mt-1 text-xl font-semibold text-slate-900">Free</h2>
-            <p className="mt-3 font-mono text-3xl font-semibold text-slate-900 tabular-nums">
-              PKR 0
-              <span className="ml-1.5 font-sans text-xs font-normal text-slate-500">
-                / month
-              </span>
+            <p className="mt-3 flex items-baseline gap-1.5 text-slate-900">
+              <span className="text-sm font-semibold text-slate-500">PKR</span>
+              <span className="font-mono text-3xl font-semibold tabular-nums">0</span>
+              <span className="text-xs font-normal text-slate-500">/ month</span>
             </p>
             <ul className="mt-5 space-y-2.5 text-sm text-slate-700">
               <li className="flex items-start gap-2">
@@ -303,11 +308,12 @@ export function PricingPage({ auth, usage, onUsageChange }: PricingPageProps) {
           <div>
             <p className="text-xs font-medium text-emerald-700">For exam season &amp; tutors</p>
             <h2 className="mt-1 text-xl font-semibold text-slate-900">Pro (30 days)</h2>
-            <p className="mt-3 font-mono text-3xl font-semibold text-slate-900 tabular-nums">
-              PKR {config?.proPricePkr.toLocaleString('en-PK') ?? '999'}
-              <span className="ml-1.5 font-sans text-xs font-normal text-slate-500">
-                / 30 days
+            <p className="mt-3 flex items-baseline gap-1.5 text-slate-900">
+              <span className="text-sm font-semibold text-slate-500">PKR</span>
+              <span className="font-mono text-3xl font-semibold tabular-nums">
+                {config?.proPricePkr.toLocaleString('en-PK') ?? '999'}
               </span>
+              <span className="text-xs font-normal text-slate-500">/ 30 days</span>
             </p>
             <ul className="mt-5 space-y-2.5 text-sm text-slate-700">
               <li className="flex items-start gap-2">
@@ -423,14 +429,18 @@ export function PricingPage({ auth, usage, onUsageChange }: PricingPageProps) {
                 <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-4">
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-xs font-semibold text-slate-900">
-                      {config.bank.bankName || 'Bank Transfer'}
+                      {isConfiguredVal(config.bank.bankName)
+                        ? config.bank.bankName
+                        : 'Bank Transfer'}
                     </p>
                     <button
                       type="button"
                       onClick={() =>
                         void copyValue(
                           'Bank account',
-                          config.bank.iban || config.bank.accountNumber,
+                          isConfiguredVal(config.bank.iban)
+                            ? config.bank.iban
+                            : config.bank.accountNumber,
                         )
                       }
                       className="inline-flex min-h-[32px] items-center gap-1 rounded-md px-2 text-xs font-medium text-emerald-700 hover:bg-emerald-50"
@@ -439,17 +449,17 @@ export function PricingPage({ auth, usage, onUsageChange }: PricingPageProps) {
                       Copy
                     </button>
                   </div>
-                  {config.bank.accountNumber && (
+                  {isConfiguredVal(config.bank.accountNumber) && (
                     <p className="mt-1 font-mono text-sm font-medium text-slate-900 tabular-nums">
                       Account: {config.bank.accountNumber}
                     </p>
                   )}
-                  {config.bank.iban && (
+                  {isConfiguredVal(config.bank.iban) && (
                     <p className="mt-0.5 break-all font-mono text-xs text-slate-700">
                       IBAN: {config.bank.iban}
                     </p>
                   )}
-                  {config.bank.title && (
+                  {isConfiguredVal(config.bank.title) && (
                     <p className="mt-0.5 text-xs text-slate-600">
                       Account title: {config.bank.title}
                     </p>

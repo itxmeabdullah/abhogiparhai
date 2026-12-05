@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type KeyboardEvent } from 'react';
+import { memo, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
 import {
   AlertCircle,
   BookOpen,
@@ -34,7 +34,7 @@ interface QaPanelProps {
   onNavigatePricing: () => void;
 }
 
-export function QaPanel({
+export const QaPanel = memo(function QaPanel({
   courseId,
   documents,
   onInspectCitation,
@@ -48,7 +48,10 @@ export function QaPanel({
   const [turns, setTurns] = useState<QaTurn[]>([]);
   const [busy, setBusy] = useState<boolean>(false);
 
-  const readyDocs = documents.filter((d) => d.status === 'ready');
+  const readyDocs = useMemo(
+    () => documents.filter((d) => d.status === 'ready'),
+    [documents],
+  );
 
   const toggleDocFilter = (docId: string) => {
     setSelectedDocIds((prev) =>
@@ -353,4 +356,4 @@ export function QaPanel({
       </form>
     </div>
   );
-}
+});
