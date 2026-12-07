@@ -36,7 +36,7 @@
 | `SUPABASE_ANON_KEY` | Yes | Supabase anon/public key used with caller JWTs under RLS |
 | `SUPABASE_SERVICE_ROLE_KEY` | Yes | Supabase service role key (used strictly server-side for atomic usage RPCs & admin payment approval) |
 | `ADMIN_EMAILS` | Optional | Comma-separated admin emails allowed to review manual payment receipts at `/admin` |
-| `API_DEADLINE_MS` | Optional | Per-request deadline budget in ms for metered AI routes (default `25000`, clamped `5000`–`55000`). **Set to `~8500` if your Netlify site has a 10s function limit.** |
+| `API_DEADLINE_MS` | Optional | Per-request deadline budget in ms for metered AI routes (default `20000`, clamped `5000`–`55000`). Measured Netlify limit is between 15s and 30s; keep `20000`. |
 
 ### Public Browser Variables (`VITE_*`)
 
@@ -83,5 +83,5 @@ Run SQL migrations in the Supabase SQL Editor strictly in order:
 
 ### Netlify Function Timeout
 
-- Free/Starter Netlify Functions default to a **10s** execution limit (Pro supports up to 26s). Set `API_DEADLINE_MS=8500` in Netlify environment variables if your site uses the 10s limit so upstream Gemini calls abort cleanly with a 1.5s safety margin for credit refunds before Netlify kills the invocation.
+- Measured Netlify limit is between 15s and 30s; keep `20000` (`API_DEADLINE_MS=20000`, the default) so upstream Gemini calls abort cleanly with a 1.5s safety margin for credit refunds before Netlify terminates the invocation. If deploying on a stricter 10s limit, lower `API_DEADLINE_MS` to `~8500`.
 - Ensure `netlify.toml` redirects `/api/*` → `/.netlify/functions/api/:splat` and `/*` → `/index.html`, and add your Netlify origin to Supabase Auth **Redirect URLs**.

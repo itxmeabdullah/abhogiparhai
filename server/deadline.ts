@@ -1,6 +1,6 @@
 import { ApiHttpError } from './http.ts';
 
-export const DEFAULT_API_DEADLINE_MS = 25_000;
+export const DEFAULT_API_DEADLINE_MS = 20_000;
 export const MIN_API_DEADLINE_MS = 5_000;
 export const MAX_API_DEADLINE_MS = 55_000;
 export const REFUND_SAFETY_MARGIN_MS = 1_500;

@@ -71,7 +71,8 @@ test('errorResponse serializes ApiHttpError cleanly', () => {
   assert.equal(body.error.message, 'Invalid title');
 });
 
-test('parseApiDeadlineMs defaults to 25s and clamps to [5s, 55s]', () => {
+test('parseApiDeadlineMs defaults to 20s and clamps to [5s, 55s]', () => {
+  assert.equal(DEFAULT_API_DEADLINE_MS, 20_000);
   assert.equal(parseApiDeadlineMs(undefined), DEFAULT_API_DEADLINE_MS);
   assert.equal(parseApiDeadlineMs(''), DEFAULT_API_DEADLINE_MS);
   assert.equal(parseApiDeadlineMs('not-a-number'), DEFAULT_API_DEADLINE_MS);
