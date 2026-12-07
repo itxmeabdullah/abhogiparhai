@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   batchPageNumbersForOcr,
   buildUploadBatches,
+  checkUploadChunkBudget,
   chunkPageText,
+  countChunksInBatches,
   isScannedPageText,
   MAX_UPLOAD_BATCH_BYTES,
 } from './chunking.ts';
@@ -68,4 +70,43 @@ test('batchPageNumbersForOcr deduplicates, sorts, and defaults to 1 page per Net
     [5, 7],
     [9],
   ]);
+});
+
+test('checkUploadChunkBudget returns ok/needed/remaining accurately', () => {
+  assert.deepEqual(checkUploadChunkBudget(120, 800), {
+    ok: true,
+    needed: 120,
+    remaining: 800,
+  });
+  assert.deepEqual(checkUploadChunkBudget(800, 800), {
+    ok: true,
+    needed: 800,
+    remaining: 800,
+  });
+  assert.deepEqual(checkUploadChunkBudget(801, 800), {
+    ok: false,
+    needed: 801,
+    remaining: 800,
+  });
+  assert.deepEqual(checkUploadChunkBudget(50, 0), {
+    ok: false,
+    needed: 50,
+    remaining: 0,
+  });
+  assert.deepEqual(checkUploadChunkBudget(0, 0), {
+    ok: true,
+    needed: 0,
+    remaining: 0,
+  });
+  assert.deepEqual(checkUploadChunkBudget(50, null), {
+    ok: true,
+    needed: 50,
+    remaining: null,
+  });
+
+  const batches = buildUploadBatches([
+    { page: 1, text: 'Operating systems manage processes, threads, and virtual memory cleanly.' },
+    { page: 2, text: 'Deadlocks require four Coffman conditions to hold simultaneously.' },
+  ]);
+  assert.equal(countChunksInBatches(batches), 2);
 });

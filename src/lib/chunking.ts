@@ -187,3 +187,37 @@ export function batchPageNumbersForOcr(
   }
   return result;
 }
+
+export interface UploadChunkBudgetCheck {
+  ok: boolean;
+  needed: number;
+  remaining: number | null;
+}
+
+export function countChunksInBatches(batches: readonly ChunkUploadBatch[]): number {
+  let total = 0;
+  for (const batch of batches) {
+    total += batch.chunks.length;
+  }
+  return total;
+}
+
+/**
+ * Pure pre-check before creating a document record on the server.
+ * Compares the PDF's total chunk count against the user's remaining daily embed_chunk credits.
+ */
+export function checkUploadChunkBudget(
+  neededChunks: number,
+  remainingCredits: number | null | undefined,
+): UploadChunkBudgetCheck {
+  const needed = Math.max(0, Math.floor(Number.isFinite(neededChunks) ? neededChunks : 0));
+  if (typeof remainingCredits !== 'number' || !Number.isFinite(remainingCredits)) {
+    return { ok: true, needed, remaining: null };
+  }
+  const remaining = Math.max(0, Math.floor(remainingCredits));
+  return {
+    ok: needed <= remaining,
+    needed,
+    remaining,
+  };
+}

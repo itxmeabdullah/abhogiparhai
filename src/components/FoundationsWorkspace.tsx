@@ -173,9 +173,13 @@ export function FoundationsWorkspace({
 
   const ingestion = useDocumentIngestion({
     courseId: selectedCourseId,
+    usage,
+    onUsageChange,
     onDocumentMutated: handleDocumentMutated,
     onErrorToast: (toastTitle, description, onRetry) =>
       pushToast({ tone: 'error', title: toastTitle, description, onRetry }),
+    onWarningToast: (toastTitle, description) =>
+      pushToast({ tone: 'warning', title: toastTitle, description }),
     onInfoToast: (toastTitle, description) =>
       pushToast({ tone: 'success', title: toastTitle, description }),
   });
@@ -571,8 +575,11 @@ export function FoundationsWorkspace({
               key={`quiz-${activeCourse.id}`}
               courseId={activeCourse.id}
               documents={documents}
+              usage={usage}
               onInspectCitation={setActiveCitation}
               onJumpToDocuments={handleJumpToDocuments}
+              onUsageChange={onUsageChange}
+              onNavigatePricing={onNavigatePricing}
             />
           </Suspense>
         ) : (
@@ -580,8 +587,11 @@ export function FoundationsWorkspace({
             <DocumentUploader
               disabled={!activeCourse}
               tasks={ingestion.tasks}
+              ocrLimitError={ingestion.ocrLimitError}
+              onDismissOcrLimitError={ingestion.clearOcrLimitError}
               onFilesSelected={(files) => void ingestion.uploadFiles(files)}
               onDismissTask={ingestion.dismissTask}
+              onNavigatePricing={onNavigatePricing}
             />
 
             <div className="space-y-3">

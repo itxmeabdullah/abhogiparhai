@@ -2,6 +2,20 @@ export type DocumentStatus = 'indexing' | 'ready' | 'needs_ocr' | 'error';
 
 export type PlanTier = 'free' | 'pro';
 
+export type UsageKind =
+  | 'qa'
+  | 'qa_miss'
+  | 'quiz'
+  | 'grade'
+  | 'ocr_page'
+  | 'embed_chunk';
+
+export interface UsageKindBucket {
+  used: number;
+  limit: number;
+  remaining: number;
+}
+
 export type PaymentMethod = 'jazzcash' | 'easypaisa' | 'bank';
 
 export type PaymentStatus = 'pending' | 'approved' | 'rejected';
@@ -91,6 +105,7 @@ export interface UsageSummary {
   remaining: number;
   plan: PlanTier;
   paidUntil: string | null;
+  byKind: Record<UsageKind, UsageKindBucket>;
 }
 
 export interface PaymentSubmission {
@@ -157,6 +172,7 @@ export interface ApiErrorPayload {
     | 'GEMINI_KEY_MISSING'
     | 'GEMINI_KEY_INVALID'
     | 'SUPABASE_NOT_CONFIGURED'
+    | 'UPSTREAM_TIMEOUT'
     | 'UPSTREAM_ERROR'
     | 'NETWORK_ERROR'
     | 'INTERNAL_ERROR';

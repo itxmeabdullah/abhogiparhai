@@ -1,9 +1,12 @@
+import { parseApiDeadlineMs } from './deadline.ts';
+
 export interface ServerEnv {
   supabaseUrl: string;
   supabaseAnonKey: string;
   supabaseServiceRoleKey: string;
   geminiApiKey: string;
   adminEmails: string[];
+  apiDeadlineMs: number;
 }
 
 export function getServerEnv(): ServerEnv {
@@ -30,12 +33,15 @@ export function getServerEnv(): ServerEnv {
     .map((entry) => entry.trim().toLowerCase())
     .filter((entry) => entry.length > 0);
 
+  const apiDeadlineMs = parseApiDeadlineMs(process.env.API_DEADLINE_MS);
+
   return {
     supabaseUrl,
     supabaseAnonKey,
     supabaseServiceRoleKey,
     geminiApiKey,
     adminEmails,
+    apiDeadlineMs,
   };
 }
 

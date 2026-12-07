@@ -12,6 +12,7 @@ import {
   type ApiResponse,
 } from './http.ts';
 import { handleDocumentRoutes } from './documentsApi.ts';
+import { logApiCall, type ApiLogContext } from './logger.ts';
 import { getPaymentConfigInfo, handlePaymentRoutes } from './paymentsApi.ts';
 import { getUsageSummary } from './quota.ts';
 import { handleQaRoutes } from './rag.ts';
@@ -56,10 +57,19 @@ function mapCourseRow(row: {
 }
 
 export async function handleApiRequest(req: ApiRequest): Promise<ApiResponse> {
-  try {
-    const path = normalizeApiPath(req.path);
-    const method = req.method.toUpperCase();
+  const startedAt = Date.now();
+  const path = normalizeApiPath(req.path);
+  const method = req.method.toUpperCase();
+  const logCtx: ApiLogContext = {};
+  let response: ApiResponse = jsonResponse(500, {
+    error: {
+      code: 'INTERNAL_ERROR',
+      message: 'An unexpected server error occurred.',
+      retryable: true,
+    },
+  });
 
+  try {
     if (method === 'GET' && path === '/health') {
       let modelStatus = getModelVerificationStatus();
       if (!modelStatus.checked) {
@@ -73,11 +83,13 @@ export async function handleApiRequest(req: ApiRequest): Promise<ApiResponse> {
           env.geminiApiKey.length > 0 && env.geminiApiKey !== 'MY_GEMINI_API_KEY',
         models: modelStatus,
       };
-      return jsonResponse(200, payload);
+      response = jsonResponse(200, payload);
+      return response;
     }
 
     if (method === 'GET' && path === '/payments/config') {
-      return jsonResponse(200, { config: getPaymentConfigInfo() });
+      response = jsonResponse(200, { config: getPaymentConfigInfo() });
+      return response;
     }
 
     // All non-health endpoints require a verified Supabase JWT.
@@ -85,7 +97,7 @@ export async function handleApiRequest(req: ApiRequest): Promise<ApiResponse> {
 
     if (method === 'GET' && path === '/me') {
       const usage = await getUsageSummary(auth);
-      return jsonResponse(200, {
+      response = jsonResponse(200, {
         user: {
           id: auth.userId,
           email: auth.email,
@@ -93,6 +105,7 @@ export async function handleApiRequest(req: ApiRequest): Promise<ApiResponse> {
         isAdmin: isAdminEmail(auth.email),
         usage,
       });
+      return response;
     }
 
     if (method === 'GET' && path === '/courses') {
@@ -124,7 +137,8 @@ export async function handleApiRequest(req: ApiRequest): Promise<ApiResponse> {
           },
         ),
       );
-      return jsonResponse(200, { courses });
+      response = jsonResponse(200, { courses });
+      return response;
     }
 
     if (method === 'POST' && path === '/courses') {
@@ -168,7 +182,7 @@ export async function handleApiRequest(req: ApiRequest): Promise<ApiResponse> {
         );
       }
 
-      return jsonResponse(201, {
+      response = jsonResponse(201, {
         course: mapCourseRow({
           ...(data as {
             id: string;
@@ -181,6 +195,7 @@ export async function handleApiRequest(req: ApiRequest): Promise<ApiResponse> {
           documents: [{ count: 0 }],
         }),
       });
+      return response;
     }
 
     const courseMatch = path.match(/^\/courses\/([0-9a-fA-F-]{36})$/);
@@ -200,37 +215,52 @@ export async function handleApiRequest(req: ApiRequest): Promise<ApiResponse> {
           true,
         );
       }
-      return jsonResponse(200, { deleted: true, id: courseId });
+      response = jsonResponse(200, { deleted: true, id: courseId });
+      return response;
     }
 
-    const docResponse = await handleDocumentRoutes(method, path, req, auth);
+    const docResponse = await handleDocumentRoutes(method, path, req, auth, logCtx);
     if (docResponse) {
-      return docResponse;
+      response = docResponse;
+      return response;
     }
 
-    const qaResponse = await handleQaRoutes(method, path, req, auth);
+    const qaResponse = await handleQaRoutes(method, path, req, auth, logCtx);
     if (qaResponse) {
-      return qaResponse;
+      response = qaResponse;
+      return response;
     }
 
-    const quizResponse = await handleQuizRoutes(method, path, req, auth);
+    const quizResponse = await handleQuizRoutes(method, path, req, auth, logCtx);
     if (quizResponse) {
-      return quizResponse;
+      response = quizResponse;
+      return response;
     }
 
     const paymentResponse = await handlePaymentRoutes(method, path, req, auth);
     if (paymentResponse) {
-      return paymentResponse;
+      response = paymentResponse;
+      return response;
     }
 
-    return jsonResponse(404, {
+    response = jsonResponse(404, {
       error: {
         code: 'NOT_FOUND',
         message: `No API route matches ${method} /api${path}.`,
         retryable: false,
       },
     });
+    return response;
   } catch (err: unknown) {
-    return errorResponse(err);
+    response = errorResponse(err);
+    return response;
+  } finally {
+    logApiCall({
+      route: `/api${path}`,
+      method,
+      status: response.status,
+      ms: Date.now() - startedAt,
+      kind: logCtx.kind,
+    });
   }
 }

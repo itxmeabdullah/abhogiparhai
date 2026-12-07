@@ -2,15 +2,23 @@ import type {
   DocumentPageSnapshot,
   DocumentStatus,
   StudyDocument,
+  UsageSummary,
 } from '../src/types/domain.ts';
 import {
   chunkPageText,
   normalizeExtractedText,
   type TextChunkInput,
 } from '../src/lib/chunking.ts';
+import { createRequestDeadline } from './deadline.ts';
 import { embedTexts } from './embeddings.ts';
 import { ApiHttpError, jsonResponse, type ApiRequest, type ApiResponse } from './http.ts';
-import { ocrScannedPages, type OcrPageImageInput } from './ocr.ts';
+import type { ApiLogContext } from './logger.ts';
+import {
+  ocrScannedPages,
+  validateOcrInputs,
+  type OcrPageImageInput,
+} from './ocr.ts';
+import { consumeOrThrow, refund } from './quota.ts';
 import type { AuthenticatedContext } from './supabase.ts';
 
 interface DocumentDbRow {
@@ -105,6 +113,7 @@ export async function handleDocumentRoutes(
   path: string,
   req: ApiRequest,
   auth: AuthenticatedContext,
+  logCtx?: ApiLogContext,
 ): Promise<ApiResponse | null> {
   // GET /api/courses/:courseId/documents
   const courseDocsMatch = path.match(/^\/courses\/([0-9a-fA-F-]{36})\/documents$/);
@@ -242,6 +251,7 @@ export async function handleDocumentRoutes(
   // POST /api/documents/:documentId/chunks — embed & store a sub-4MB chunk batch
   const chunksMatch = path.match(/^\/documents\/([0-9a-fA-F-]{36})\/chunks$/);
   if (chunksMatch && method === 'POST') {
+    const deadline = createRequestDeadline();
     const documentId = chunksMatch[1];
     const body = (req.body ?? {}) as {
       chunks?: unknown;
@@ -323,28 +333,58 @@ export async function handleDocumentRoutes(
     }
 
     let insertedCount = 0;
+    let updatedUsage: UsageSummary | undefined;
     if (validChunks.length > 0) {
-      const vectors = await embedTexts(validChunks.map((c) => c.content));
-      const rows = validChunks.map((chunk, idx) => ({
-        user_id: auth.userId,
-        course_id: doc.course_id,
-        document_id: doc.id,
-        page: chunk.page,
-        chunk_index: chunk.chunkIndex,
-        content: chunk.content,
-        embedding: vectors[idx],
-      }));
-
-      const { error: insertErr } = await auth.userClient.from('chunks').insert(rows);
-      if (insertErr) {
-        throw new ApiHttpError(
-          500,
-          'INTERNAL_ERROR',
-          `Failed to save chunk embeddings: ${insertErr.message}`,
-          true,
-        );
+      if (logCtx) logCtx.kind = 'embed_chunk';
+      let reservation;
+      try {
+        reservation = await consumeOrThrow(auth, 'embed_chunk', validChunks.length);
+      } catch (err: unknown) {
+        if (err instanceof ApiHttpError && err.code === 'DAILY_LIMIT_REACHED') {
+          await auth.userClient
+            .from('documents')
+            .update({
+              status: 'error',
+              error_message:
+                'Daily upload limit reached — delete and re-upload tomorrow, or upgrade to Pro.',
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', doc.id)
+            .eq('user_id', auth.userId);
+        }
+        throw err;
       }
-      insertedCount = rows.length;
+
+      try {
+        const vectors = await embedTexts(
+          validChunks.map((c) => c.content),
+          deadline,
+        );
+        const rows = validChunks.map((chunk, idx) => ({
+          user_id: auth.userId,
+          course_id: doc.course_id,
+          document_id: doc.id,
+          page: chunk.page,
+          chunk_index: chunk.chunkIndex,
+          content: chunk.content,
+          embedding: vectors[idx],
+        }));
+
+        const { error: insertErr } = await auth.userClient.from('chunks').insert(rows);
+        if (insertErr) {
+          throw new ApiHttpError(
+            500,
+            'INTERNAL_ERROR',
+            `Failed to save chunk embeddings: ${insertErr.message}`,
+            true,
+          );
+        }
+        insertedCount = rows.length;
+        updatedUsage = reservation.summary;
+      } catch (err: unknown) {
+        await refund(auth, 'embed_chunk', validChunks.length, reservation.day);
+        throw err;
+      }
     }
 
     await mergePageTexts(auth, doc.id, sanitizedPageTexts);
@@ -406,12 +446,14 @@ export async function handleDocumentRoutes(
     return jsonResponse(200, {
       insertedChunks: insertedCount,
       document: updatedDoc,
+      ...(updatedUsage ? { usage: updatedUsage } : {}),
     });
   }
 
   // POST /api/documents/:documentId/ocr — run Gemini Vision OCR on a small batch of scanned pages
   const ocrMatch = path.match(/^\/documents\/([0-9a-fA-F-]{36})\/ocr$/);
   if (ocrMatch && method === 'POST') {
+    const deadline = createRequestDeadline();
     const documentId = ocrMatch[1];
     const body = (req.body ?? {}) as { pages?: unknown };
 
@@ -459,104 +501,117 @@ export async function handleDocumentRoutes(
         );
       }
     }
+    validateOcrInputs(ocrInputs);
 
-    const ocrResults = await ocrScannedPages(ocrInputs);
+    if (logCtx) logCtx.kind = 'ocr_page';
+    const reservation = await consumeOrThrow(auth, 'ocr_page', ocrInputs.length);
 
-    const newChunks: TextChunkInput[] = [];
-    const pageTexts: Record<string, string> = {};
-    const processedPages = new Set<number>();
+    try {
+      const ocrResults = await ocrScannedPages(ocrInputs, deadline);
 
-    for (const res of ocrResults) {
-      processedPages.add(res.page);
-      if (res.text.length > 0) {
-        pageTexts[String(res.page)] = res.text;
-        newChunks.push(...chunkPageText(res.page, res.text));
+      const newChunks: TextChunkInput[] = [];
+      const pageTexts: Record<string, string> = {};
+      const processedPages = new Set<number>();
+
+      for (const res of ocrResults) {
+        processedPages.add(res.page);
+        if (res.text.length > 0) {
+          pageTexts[String(res.page)] = res.text;
+          newChunks.push(...chunkPageText(res.page, res.text));
+        }
       }
-    }
 
-    // Remove any existing chunks on these specific pages before inserting OCR chunks (idempotent retry)
-    const processedPageList = Array.from(processedPages);
-    await auth.userClient
-      .from('chunks')
-      .delete()
-      .eq('document_id', doc.id)
-      .eq('user_id', auth.userId)
-      .in('page', processedPageList);
+      // Remove any existing chunks on these specific pages before inserting OCR chunks (idempotent retry)
+      const processedPageList = Array.from(processedPages);
+      await auth.userClient
+        .from('chunks')
+        .delete()
+        .eq('document_id', doc.id)
+        .eq('user_id', auth.userId)
+        .in('page', processedPageList);
 
-    if (newChunks.length > 0) {
-      const vectors = await embedTexts(newChunks.map((c) => c.content));
-      const rows = newChunks.map((chunk, idx) => ({
-        user_id: auth.userId,
-        course_id: doc.course_id,
-        document_id: doc.id,
-        page: chunk.page,
-        chunk_index: chunk.chunkIndex,
-        content: chunk.content,
-        embedding: vectors[idx],
-      }));
+      if (newChunks.length > 0) {
+        const vectors = await embedTexts(
+          newChunks.map((c) => c.content),
+          deadline,
+        );
+        const rows = newChunks.map((chunk, idx) => ({
+          user_id: auth.userId,
+          course_id: doc.course_id,
+          document_id: doc.id,
+          page: chunk.page,
+          chunk_index: chunk.chunkIndex,
+          content: chunk.content,
+          embedding: vectors[idx],
+        }));
 
-      const { error: insertErr } = await auth.userClient.from('chunks').insert(rows);
-      if (insertErr) {
+        const { error: insertErr } = await auth.userClient.from('chunks').insert(rows);
+        if (insertErr) {
+          throw new ApiHttpError(
+            500,
+            'INTERNAL_ERROR',
+            `Failed to store OCR chunk embeddings: ${insertErr.message}`,
+            true,
+          );
+        }
+      }
+
+      await mergePageTexts(auth, doc.id, pageTexts);
+
+      const remainingScanned = (doc.scanned_pages ?? []).filter(
+        (p) => !processedPages.has(p),
+      );
+
+      const { count: totalChunks } = await auth.userClient
+        .from('chunks')
+        .select('id', { count: 'exact', head: true })
+        .eq('document_id', doc.id)
+        .eq('user_id', auth.userId);
+
+      const nextStatus: DocumentStatus =
+        (totalChunks ?? 0) > 0
+          ? 'ready'
+          : remainingScanned.length > 0
+            ? 'needs_ocr'
+            : 'error';
+
+      const { data: updatedRow, error: updateErr } = await auth.userClient
+        .from('documents')
+        .update({
+          scanned_pages: remainingScanned,
+          status: nextStatus,
+          error_message:
+            nextStatus === 'error'
+              ? 'OCR found no readable text on the scanned pages.'
+              : null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', doc.id)
+        .eq('user_id', auth.userId)
+        .select(
+          'id, user_id, course_id, title, file_name, page_count, scanned_pages, status, error_message, created_at, updated_at',
+        )
+        .single();
+
+      if (updateErr || !updatedRow) {
         throw new ApiHttpError(
           500,
           'INTERNAL_ERROR',
-          `Failed to store OCR chunk embeddings: ${insertErr.message}`,
+          `Failed to update document after OCR: ${updateErr?.message ?? 'Unknown error'}`,
           true,
         );
       }
+
+      return jsonResponse(200, {
+        processedPages: processedPageList,
+        insertedChunks: newChunks.length,
+        document: mapDocumentRow(updatedRow as DocumentDbRow),
+        usage: reservation.summary,
+      });
+    } catch (err: unknown) {
+      await refund(auth, 'ocr_page', ocrInputs.length, reservation.day);
+      throw err;
     }
-
-    await mergePageTexts(auth, doc.id, pageTexts);
-
-    const remainingScanned = (doc.scanned_pages ?? []).filter(
-      (p) => !processedPages.has(p),
-    );
-
-    const { count: totalChunks } = await auth.userClient
-      .from('chunks')
-      .select('id', { count: 'exact', head: true })
-      .eq('document_id', doc.id)
-      .eq('user_id', auth.userId);
-
-    const nextStatus: DocumentStatus =
-      (totalChunks ?? 0) > 0
-        ? 'ready'
-        : remainingScanned.length > 0
-          ? 'needs_ocr'
-          : 'error';
-
-    const { data: updatedRow, error: updateErr } = await auth.userClient
-      .from('documents')
-      .update({
-        scanned_pages: remainingScanned,
-        status: nextStatus,
-        error_message:
-          nextStatus === 'error'
-            ? 'OCR found no readable text on the scanned pages.'
-            : null,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', doc.id)
-      .eq('user_id', auth.userId)
-      .select(
-        'id, user_id, course_id, title, file_name, page_count, scanned_pages, status, error_message, created_at, updated_at',
-      )
-      .single();
-
-    if (updateErr || !updatedRow) {
-      throw new ApiHttpError(
-        500,
-        'INTERNAL_ERROR',
-        `Failed to update document after OCR: ${updateErr?.message ?? 'Unknown error'}`,
-        true,
-      );
-    }
-
-    return jsonResponse(200, {
-      processedPages: processedPageList,
-      insertedChunks: newChunks.length,
-      document: mapDocumentRow(updatedRow as DocumentDbRow),
-    });
   }
 
   // GET or DELETE /api/documents/:documentId
