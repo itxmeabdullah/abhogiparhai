@@ -11,6 +11,8 @@ import {
 } from './deadline.ts';
 import { classifyGeminiError, runWithDeadline } from './gemini.ts';
 import { ApiHttpError, errorResponse } from './http.ts';
+import { buildApiLogPayload } from './logger.ts';
+import { decideQaCharge } from './rag.ts';
 import { handleApiRequest } from './apiRouter.ts';
 
 test('model config exposes verified non-deprecated Gemini model IDs', () => {
@@ -158,4 +160,31 @@ test('runWithDeadline aborts signal and rejects with 504 UPSTREAM_TIMEOUT when b
   );
 
   assert.equal(aborted, true, 'AbortSignal must be triggered when call budget expires');
+});
+
+test('decideQaCharge charges qa when found=true and qa_miss when found=false', () => {
+  assert.equal(decideQaCharge(true), 'qa');
+  assert.equal(decideQaCharge(false), 'qa_miss');
+});
+
+test('buildApiLogPayload rounds topSimilarity to 3 decimals and includes found without PII', () => {
+  const payload = buildApiLogPayload({
+    route: '/api/courses/11111111-1111-4111-8111-111111111111/ask',
+    method: 'post',
+    status: 200,
+    ms: 1423.7,
+    kind: 'qa_miss',
+    topSimilarity: 0.456789,
+    found: false,
+  });
+
+  assert.deepEqual(payload, {
+    route: '/api/courses/:id/ask',
+    method: 'POST',
+    status: 200,
+    ms: 1424,
+    kind: 'qa_miss',
+    topSimilarity: 0.457,
+    found: false,
+  });
 });

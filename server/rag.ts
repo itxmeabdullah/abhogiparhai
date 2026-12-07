@@ -1,6 +1,6 @@
 import { ThinkingLevel, Type } from '@google/genai';
 import { MODEL_CONFIG } from '../src/config/models.ts';
-import type { GroundedAnswer } from '../src/types/domain.ts';
+import type { GroundedAnswer, UsageSummary } from '../src/types/domain.ts';
 import {
   createRequestDeadline,
   runWithValidationRetry,
@@ -80,6 +80,15 @@ function sanitizeDocumentIds(raw: unknown): string[] | null {
     .filter((id): id is string => typeof id === 'string' && UUID_REGEX.test(id.trim()))
     .map((id) => id.trim());
   return ids.length > 0 ? Array.from(new Set(ids)) : null;
+}
+
+/**
+ * Pure post-generation charging decision:
+ * grounded answers (`found === true`) keep the 'qa' charge;
+ * "Not found" answers (`found === false`) refund 'qa' and record 'qa_miss'.
+ */
+export function decideQaCharge(found: boolean): 'qa' | 'qa_miss' {
+  return found ? 'qa' : 'qa_miss';
 }
 
 async function generateValidatedQa(
@@ -203,7 +212,10 @@ export async function handleQaRoutes(
 
   // Empty corpus must NOT consume 'qa'; meter as 'qa_miss' instead.
   if (!corpusCount || corpusCount === 0) {
-    if (logCtx) logCtx.kind = 'qa_miss';
+    if (logCtx) {
+      logCtx.kind = 'qa_miss';
+      logCtx.found = false;
+    }
     const missReservation = await consumeOrThrow(auth, 'qa_miss', 1);
     const emptyResult: GroundedAnswer = {
       found: false,
@@ -282,10 +294,16 @@ export async function handleQaRoutes(
   );
 
   const topSimilarity = chunks[0]?.similarity ?? null;
+  if (logCtx && topSimilarity !== null) {
+    logCtx.topSimilarity = Math.round(topSimilarity * 1000) / 1000;
+  }
 
   // Low-similarity misses must NOT consume 'qa'; consume 'qa_miss' for embedding abuse protection.
   if (chunks.length === 0 || topSimilarity === null || topSimilarity < MIN_RETRIEVAL_SIMILARITY) {
-    if (logCtx) logCtx.kind = 'qa_miss';
+    if (logCtx) {
+      logCtx.kind = 'qa_miss';
+      logCtx.found = false;
+    }
     const missReservation = await consumeOrThrow(auth, 'qa_miss', 1);
     const lowConfResult: GroundedAnswer = {
       found: false,
@@ -310,11 +328,46 @@ export async function handleQaRoutes(
   if (logCtx) logCtx.kind = 'qa';
   const reservation = await consumeOrThrow(auth, 'qa', 1);
 
+  let result: GroundedAnswer;
   try {
-    const result = await generateValidatedQa(question, selectedChunks, deadline);
-    return jsonResponse(200, { result, usage: reservation.summary });
+    result = await generateValidatedQa(question, selectedChunks, deadline);
   } catch (err: unknown) {
     await refund(auth, 'qa', 1, reservation.day);
     throw err;
   }
+
+  if (logCtx) {
+    logCtx.found = result.found;
+  }
+
+  if (decideQaCharge(result.found) === 'qa_miss') {
+    await refund(auth, 'qa', 1, reservation.day);
+    if (logCtx) {
+      logCtx.kind = 'qa_miss';
+    }
+
+    let usageAfterRefund: UsageSummary = preUsage;
+    try {
+      const missReservation = await consumeOrThrow(auth, 'qa_miss', 1);
+      usageAfterRefund = missReservation.summary;
+    } catch (missErr: unknown) {
+      if (missErr instanceof ApiHttpError && missErr.code === 'DAILY_LIMIT_REACHED') {
+        console.warn(
+          '[Ab Hogi Parhai] qa_miss limit reached after completed found=false generation; returning answer without failing.',
+        );
+      } else {
+        const msg = missErr instanceof Error ? missErr.message : String(missErr);
+        console.error(`[Ab Hogi Parhai] Failed to record qa_miss after found=false refund: ${msg}`);
+      }
+      try {
+        usageAfterRefund = await getUsageSummary(auth);
+      } catch {
+        usageAfterRefund = preUsage;
+      }
+    }
+
+    return jsonResponse(200, { result, usage: usageAfterRefund });
+  }
+
+  return jsonResponse(200, { result, usage: reservation.summary });
 }

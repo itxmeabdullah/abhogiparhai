@@ -261,6 +261,8 @@ export async function handleApiRequest(req: ApiRequest): Promise<ApiResponse> {
       status: response.status,
       ms: Date.now() - startedAt,
       kind: logCtx.kind,
+      topSimilarity: logCtx.topSimilarity,
+      found: logCtx.found,
     });
   }
 }

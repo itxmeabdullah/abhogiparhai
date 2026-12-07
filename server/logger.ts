@@ -5,6 +5,8 @@ const UUID_SEGMENT_REGEX =
 
 export interface ApiLogContext {
   kind?: UsageKind;
+  topSimilarity?: number;
+  found?: boolean;
 }
 
 export interface ApiLogEntry {
@@ -13,19 +15,28 @@ export interface ApiLogEntry {
   status: number;
   ms: number;
   kind?: UsageKind;
+  topSimilarity?: number;
+  found?: boolean;
 }
 
 export function normalizeRouteForLog(path: string): string {
   return path.replace(UUID_SEGMENT_REGEX, '/:id');
 }
 
-export function logApiCall(entry: ApiLogEntry): void {
-  const payload: ApiLogEntry = {
+export function buildApiLogPayload(entry: ApiLogEntry): ApiLogEntry {
+  return {
     route: normalizeRouteForLog(entry.route),
     method: entry.method.toUpperCase(),
     status: entry.status,
     ms: Math.max(0, Math.round(entry.ms)),
     ...(entry.kind ? { kind: entry.kind } : {}),
+    ...(typeof entry.topSimilarity === 'number' && Number.isFinite(entry.topSimilarity)
+      ? { topSimilarity: Math.round(entry.topSimilarity * 1000) / 1000 }
+      : {}),
+    ...(typeof entry.found === 'boolean' ? { found: entry.found } : {}),
   };
-  console.info(JSON.stringify(payload));
+}
+
+export function logApiCall(entry: ApiLogEntry): void {
+  console.info(JSON.stringify(buildApiLogPayload(entry)));
 }
