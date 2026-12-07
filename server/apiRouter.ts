@@ -1,4 +1,3 @@
-import { timingSafeEqual } from 'node:crypto';
 import type { Course, HealthResponse } from '../src/types/domain.ts';
 import { getServerEnv, isAdminEmail, isSupabaseServerConfigured } from './env.ts';
 import {
@@ -57,38 +56,6 @@ function mapCourseRow(row: {
   };
 }
 
-const MAX_DIAG_SLEEP_MS = 55_000;
-
-function timingSafeTokenEquals(expected: string, provided: string): boolean {
-  const a = Buffer.from(expected, 'utf8');
-  const b = Buffer.from(provided, 'utf8');
-  if (a.length !== b.length) return false;
-  return timingSafeEqual(a, b);
-}
-
-function parseDiagSleepMs(raw: string | null): number {
-  if (!raw || raw.trim().length === 0) return 0;
-  const parsed = Number(raw.trim());
-  if (!Number.isFinite(parsed)) return 0;
-  return Math.min(MAX_DIAG_SLEEP_MS, Math.max(0, Math.trunc(parsed)));
-}
-
-function sleepMs(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
-function notFoundResponse(method: string, path: string): ApiResponse {
-  return jsonResponse(404, {
-    error: {
-      code: 'NOT_FOUND',
-      message: `No API route matches ${method} /api${path}.`,
-      retryable: false,
-    },
-  });
-}
-
 export async function handleApiRequest(req: ApiRequest): Promise<ApiResponse> {
   const startedAt = Date.now();
   const path = normalizeApiPath(req.path);
@@ -122,28 +89,6 @@ export async function handleApiRequest(req: ApiRequest): Promise<ApiResponse> {
 
     if (method === 'GET' && path === '/payments/config') {
       response = jsonResponse(200, { config: getPaymentConfigInfo() });
-      return response;
-    }
-
-    // Temporary timeout diagnostic endpoint — invisible (404) unless DIAG_TOKEN is set and matched.
-    if (method === 'GET' && path === '/diag/sleep') {
-      const expectedToken = (process.env.DIAG_TOKEN ?? '').trim();
-      const providedToken = (req.query.get('token') ?? '').trim();
-      if (!expectedToken || !timingSafeTokenEquals(expectedToken, providedToken)) {
-        response = notFoundResponse(method, path);
-        return response;
-      }
-
-      const sleptMs = parseDiagSleepMs(req.query.get('ms'));
-      const startedAt = new Date().toISOString();
-      await sleepMs(sleptMs);
-      const finishedAt = new Date().toISOString();
-      response = jsonResponse(200, {
-        ok: true,
-        sleptMs,
-        startedAt,
-        finishedAt,
-      });
       return response;
     }
 
@@ -298,7 +243,13 @@ export async function handleApiRequest(req: ApiRequest): Promise<ApiResponse> {
       return response;
     }
 
-    response = notFoundResponse(method, path);
+    response = jsonResponse(404, {
+      error: {
+        code: 'NOT_FOUND',
+        message: `No API route matches ${method} /api${path}.`,
+        retryable: false,
+      },
+    });
     return response;
   } catch (err: unknown) {
     response = errorResponse(err);
