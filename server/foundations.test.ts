@@ -158,3 +158,67 @@ test('runWithDeadline aborts signal and rejects with 504 UPSTREAM_TIMEOUT when b
 
   assert.equal(aborted, true, 'AbortSignal must be triggered when call budget expires');
 });
+
+test('GET /api/diag/sleep is 404 when disabled or wrong token, and 200 with right token', async () => {
+  const prevToken = process.env.DIAG_TOKEN;
+  try {
+    delete process.env.DIAG_TOKEN;
+    const disabledRes = await handleApiRequest({
+      method: 'GET',
+      path: '/api/diag/sleep',
+      query: new URLSearchParams({ ms: '10', token: 'anything' }),
+      headers: {},
+      body: undefined,
+    });
+    assert.equal(disabledRes.status, 404);
+    assert.equal(
+      (disabledRes.body as { error: { code: string } }).error.code,
+      'NOT_FOUND',
+    );
+
+    process.env.DIAG_TOKEN = 'secret-diag-token-123';
+
+    const wrongLenRes = await handleApiRequest({
+      method: 'GET',
+      path: '/api/diag/sleep',
+      query: new URLSearchParams({ ms: '10', token: 'short' }),
+      headers: {},
+      body: undefined,
+    });
+    assert.equal(wrongLenRes.status, 404);
+
+    const wrongSameLenRes = await handleApiRequest({
+      method: 'GET',
+      path: '/api/diag/sleep',
+      query: new URLSearchParams({ ms: '10', token: 'secret-diag-token-999' }),
+      headers: {},
+      body: undefined,
+    });
+    assert.equal(wrongSameLenRes.status, 404);
+
+    const okRes = await handleApiRequest({
+      method: 'GET',
+      path: '/api/diag/sleep',
+      query: new URLSearchParams({ ms: '10', token: 'secret-diag-token-123' }),
+      headers: {},
+      body: undefined,
+    });
+    assert.equal(okRes.status, 200);
+    const body = okRes.body as {
+      ok: boolean;
+      sleptMs: number;
+      startedAt: string;
+      finishedAt: string;
+    };
+    assert.equal(body.ok, true);
+    assert.equal(body.sleptMs, 10);
+    assert.ok(typeof body.startedAt === 'string' && body.startedAt.length > 0);
+    assert.ok(typeof body.finishedAt === 'string' && body.finishedAt.length > 0);
+  } finally {
+    if (prevToken === undefined) {
+      delete process.env.DIAG_TOKEN;
+    } else {
+      process.env.DIAG_TOKEN = prevToken;
+    }
+  }
+});
