@@ -130,6 +130,8 @@ export interface ModelVerificationStatus {
   verifiedModels: string[];
   missingModels: string[];
   activeEmbeddingModel: string;
+  activeQaFallbackModel?: string | null;
+  activeQuizFallbackModel?: string | null;
   error: string | null;
 }
 

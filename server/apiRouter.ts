@@ -263,6 +263,8 @@ export async function handleApiRequest(req: ApiRequest): Promise<ApiResponse> {
       kind: logCtx.kind,
       topSimilarity: logCtx.topSimilarity,
       found: logCtx.found,
+      model: logCtx.model,
+      attempt: logCtx.attempt,
     });
   }
 }

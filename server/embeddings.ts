@@ -7,6 +7,7 @@ import {
   getActiveEmbeddingModel,
 } from './gemini.ts';
 import { ApiHttpError } from './http.ts';
+import type { ApiLogContext } from './logger.ts';
 
 function l2Normalize(values: readonly number[]): number[] {
   let sumSq = 0;
@@ -27,6 +28,7 @@ export function toPgVectorLiteral(values: readonly number[]): string {
 export async function embedTexts(
   texts: readonly string[],
   deadline: RequestDeadline = createRequestDeadline(),
+  logCtx?: ApiLogContext,
 ): Promise<string[]> {
   if (texts.length === 0) return [];
 
@@ -44,6 +46,7 @@ export async function embedTexts(
         },
       },
       deadline,
+      { logCtx },
     );
 
     const embeddings = result.embeddings ?? [];

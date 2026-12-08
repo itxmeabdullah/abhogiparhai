@@ -7,6 +7,8 @@ export interface ApiLogContext {
   kind?: UsageKind;
   topSimilarity?: number;
   found?: boolean;
+  model?: string;
+  attempt?: number;
 }
 
 export interface ApiLogEntry {
@@ -17,6 +19,8 @@ export interface ApiLogEntry {
   kind?: UsageKind;
   topSimilarity?: number;
   found?: boolean;
+  model?: string;
+  attempt?: number;
 }
 
 export function normalizeRouteForLog(path: string): string {
@@ -34,6 +38,10 @@ export function buildApiLogPayload(entry: ApiLogEntry): ApiLogEntry {
       ? { topSimilarity: Math.round(entry.topSimilarity * 1000) / 1000 }
       : {}),
     ...(typeof entry.found === 'boolean' ? { found: entry.found } : {}),
+    ...(entry.model ? { model: entry.model } : {}),
+    ...(typeof entry.attempt === 'number' && Number.isFinite(entry.attempt)
+      ? { attempt: Math.max(1, Math.trunc(entry.attempt)) }
+      : {}),
   };
 }
 

@@ -8,6 +8,7 @@ import {
   generateContentWithDeadline,
 } from './gemini.ts';
 import { ApiHttpError } from './http.ts';
+import type { ApiLogContext } from './logger.ts';
 
 export interface OcrPageImageInput {
   page: number;
@@ -74,6 +75,7 @@ export function validateOcrInputs(pages: readonly OcrPageImageInput[]): void {
 export async function ocrScannedPages(
   pages: readonly OcrPageImageInput[],
   deadline: RequestDeadline = createRequestDeadline(),
+  logCtx?: ApiLogContext,
 ): Promise<OcrPageResult[]> {
   if (pages.length === 0) return [];
   validateOcrInputs(pages);
@@ -133,6 +135,7 @@ export async function ocrScannedPages(
         },
       },
       deadline,
+      { logCtx },
     );
 
     const raw = (response.text ?? '').trim();

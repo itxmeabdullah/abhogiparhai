@@ -359,6 +359,7 @@ export async function handleDocumentRoutes(
         const vectors = await embedTexts(
           validChunks.map((c) => c.content),
           deadline,
+          logCtx,
         );
         const rows = validChunks.map((chunk, idx) => ({
           user_id: auth.userId,
@@ -507,7 +508,7 @@ export async function handleDocumentRoutes(
     const reservation = await consumeOrThrow(auth, 'ocr_page', ocrInputs.length);
 
     try {
-      const ocrResults = await ocrScannedPages(ocrInputs, deadline);
+      const ocrResults = await ocrScannedPages(ocrInputs, deadline, logCtx);
 
       const newChunks: TextChunkInput[] = [];
       const pageTexts: Record<string, string> = {};

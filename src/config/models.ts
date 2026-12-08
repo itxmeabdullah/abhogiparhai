@@ -6,7 +6,9 @@
 
 export interface ModelConfig {
   readonly qaModel: string;
+  readonly qaFallbackModel: string;
   readonly quizModel: string;
+  readonly quizFallbackModel: string;
   readonly ocrModel: string;
   readonly embeddingModel: string;
   readonly embeddingFallbackModel: string;
@@ -15,7 +17,9 @@ export interface ModelConfig {
 
 export const MODEL_CONFIG: ModelConfig = {
   qaModel: 'gemini-4-hydrogen',
+  qaFallbackModel: 'gemini-3.5-flash-lite',
   quizModel: 'gemini-4-hydrogen',
+  quizFallbackModel: 'gemini-3.5-flash-lite',
   ocrModel: 'gemini-4-hydrogen',
   embeddingModel: 'gemini-embedding-001',
   embeddingFallbackModel: 'gemini-embedding-2',

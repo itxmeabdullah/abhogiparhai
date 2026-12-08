@@ -95,6 +95,7 @@ async function generateValidatedQa(
   question: string,
   chunks: readonly RetrievedChunk[],
   deadline: RequestDeadline,
+  logCtx?: ApiLogContext,
 ): Promise<GroundedAnswer> {
   const ai = createGeminiClient();
   const contextBlock = buildUntrustedContextBlock(chunks);
@@ -125,6 +126,7 @@ async function generateValidatedQa(
             },
           },
           deadline,
+          { fallbackRole: 'qa', logCtx },
         );
 
         const rawText = (response.text ?? '').trim();
@@ -252,7 +254,7 @@ export async function handleQaRoutes(
   }
 
   // Embed question and run user-scoped + course-scoped pgvector retrieval.
-  const [queryVector] = await embedTexts([question], deadline);
+  const [queryVector] = await embedTexts([question], deadline, logCtx);
   if (!queryVector) {
     throw new ApiHttpError(
       502,
@@ -330,7 +332,7 @@ export async function handleQaRoutes(
 
   let result: GroundedAnswer;
   try {
-    result = await generateValidatedQa(question, selectedChunks, deadline);
+    result = await generateValidatedQa(question, selectedChunks, deadline, logCtx);
   } catch (err: unknown) {
     await refund(auth, 'qa', 1, reservation.day);
     throw err;

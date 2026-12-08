@@ -228,6 +228,7 @@ async function generateValidatedQuiz(
   mcqCount: number,
   shortAnswerCount: number,
   deadline: RequestDeadline,
+  logCtx?: ApiLogContext,
 ): Promise<QuizQuestion[]> {
   const ai = createGeminiClient();
   const contextBlock = buildUntrustedContextBlock(chunks);
@@ -258,6 +259,7 @@ async function generateValidatedQuiz(
             },
           },
           deadline,
+          { fallbackRole: 'quiz', logCtx },
         );
 
         const rawText = (response.text ?? '').trim();
@@ -284,6 +286,7 @@ async function evaluateShortAnswer(
     studentAnswer: string;
   },
   deadline: RequestDeadline,
+  logCtx?: ApiLogContext,
 ): Promise<ShortAnswerCheckResult> {
   const ai = createGeminiClient();
 
@@ -318,6 +321,7 @@ async function evaluateShortAnswer(
             },
           },
           deadline,
+          { fallbackRole: 'quiz', logCtx },
         );
 
         const validation = validateShortAnswerCheckOutput((response.text ?? '').trim());
@@ -508,6 +512,7 @@ export async function handleQuizRoutes(
         mcqCount,
         shortAnswerCount,
         deadline,
+        logCtx,
       );
       return jsonResponse(200, { questions, usage: reservation.summary });
     } catch (err: unknown) {
@@ -565,6 +570,7 @@ export async function handleQuizRoutes(
           studentAnswer,
         },
         deadline,
+        logCtx,
       );
       return jsonResponse(200, { evaluation, usage: reservation.summary });
     } catch (err: unknown) {
