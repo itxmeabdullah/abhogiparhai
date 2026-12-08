@@ -5,15 +5,21 @@ import type { UploadTaskItem } from '../hooks/useDocumentIngestion';
 interface DocumentUploaderProps {
   disabled: boolean;
   tasks: UploadTaskItem[];
+  ocrLimitError?: string | null;
+  onDismissOcrLimitError?: () => void;
   onFilesSelected: (files: FileList | File[]) => void;
   onDismissTask: (localId: string) => void;
+  onNavigatePricing: () => void;
 }
 
 export function DocumentUploader({
   disabled,
   tasks,
+  ocrLimitError,
+  onDismissOcrLimitError,
   onFilesSelected,
   onDismissTask,
+  onNavigatePricing,
 }: DocumentUploaderProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -87,6 +93,37 @@ export function DocumentUploader({
         </div>
       </div>
 
+      {ocrLimitError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-950"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
+            <span>{ocrLimitError}</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={onNavigatePricing}
+              className="inline-flex min-h-[36px] items-center rounded-md bg-emerald-600 px-3 py-1 font-medium text-white hover:bg-emerald-700"
+            >
+              Upgrade to Pro
+            </button>
+            {onDismissOcrLimitError && (
+              <button
+                type="button"
+                aria-label="Dismiss OCR limit notice"
+                onClick={onDismissOcrLimitError}
+                className="flex h-7 w-7 items-center justify-center rounded text-amber-700 hover:bg-amber-100"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {tasks.length > 0 && (
         <ul aria-label="Upload progress" className="space-y-2">
           {tasks.map((task) => {
@@ -94,15 +131,18 @@ export function DocumentUploader({
               task.phase === 'extracting' ||
               task.phase === 'uploading' ||
               task.phase === 'ocr';
+            const isLimit = Boolean(task.limitReached);
             return (
               <li
                 key={task.localId}
                 className={`rounded-lg border px-3.5 py-2.5 text-xs ${
-                  task.phase === 'error'
-                    ? 'border-red-200 bg-red-50/50 text-red-900'
-                    : task.phase === 'needs_ocr'
-                      ? 'border-amber-200 bg-amber-50/60 text-amber-950'
-                      : 'border-slate-200 bg-white text-slate-800'
+                  isLimit
+                    ? 'border-amber-200 bg-amber-50/70 text-amber-950'
+                    : task.phase === 'error'
+                      ? 'border-red-200 bg-red-50/50 text-red-900'
+                      : task.phase === 'needs_ocr'
+                        ? 'border-amber-200 bg-amber-50/60 text-amber-950'
+                        : 'border-slate-200 bg-white text-slate-800'
                 }`}
               >
                 <div className="flex items-center justify-between gap-3">
@@ -115,7 +155,9 @@ export function DocumentUploader({
                     ) : task.phase === 'error' || task.phase === 'needs_ocr' ? (
                       <AlertTriangle
                         className={`h-3.5 w-3.5 shrink-0 ${
-                          task.phase === 'error' ? 'text-red-600' : 'text-amber-600'
+                          isLimit || task.phase === 'needs_ocr'
+                            ? 'text-amber-600'
+                            : 'text-red-600'
                         }`}
                         aria-hidden="true"
                       />
@@ -145,7 +187,20 @@ export function DocumentUploader({
                   </div>
                 </div>
 
-                <p className="mt-1 text-slate-600">{task.error ?? task.detail}</p>
+                <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+                  <p className={isLimit ? 'text-amber-950' : 'text-slate-600'}>
+                    {task.error ?? task.detail}
+                  </p>
+                  {isLimit && (
+                    <button
+                      type="button"
+                      onClick={onNavigatePricing}
+                      className="inline-flex min-h-[34px] shrink-0 items-center rounded-md bg-emerald-600 px-3 py-1 font-medium text-white hover:bg-emerald-700"
+                    >
+                      Upgrade to Pro
+                    </button>
+                  )}
+                </div>
 
                 {isWorking && (
                   <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">

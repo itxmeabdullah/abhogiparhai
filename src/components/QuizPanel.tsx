@@ -13,6 +13,7 @@ import type {
   QuizQuestion,
   QuizShortAnswerQuestion,
   StudyDocument,
+  UsageSummary,
 } from '../types/domain';
 import { useToast } from './ToastProvider';
 
@@ -25,15 +26,21 @@ interface ShortAnswerGrade {
 interface QuizPanelProps {
   courseId: string;
   documents: StudyDocument[];
+  usage: UsageSummary | null;
   onInspectCitation: (citation: Citation) => void;
   onJumpToDocuments: () => void;
+  onUsageChange: (usage: UsageSummary) => void;
+  onNavigatePricing: () => void;
 }
 
 export function QuizPanel({
   courseId,
   documents,
+  usage,
   onInspectCitation,
   onJumpToDocuments,
+  onUsageChange,
+  onNavigatePricing,
 }: QuizPanelProps) {
   const { pushToast } = useToast();
   const readyDocs = documents.filter((d) => d.status === 'ready');
@@ -43,6 +50,7 @@ export function QuizPanel({
   const [shortAnswerCount, setShortAnswerCount] = useState<number>(2);
   const [generating, setGenerating] = useState<boolean>(false);
   const [genError, setGenError] = useState<string | null>(null);
+  const [genLimitReached, setGenLimitReached] = useState<boolean>(false);
   const [questions, setQuestions] = useState<QuizQuestion[]>([]);
 
   // Per-question interactive state
@@ -51,6 +59,9 @@ export function QuizPanel({
   const [shortDrafts, setShortDrafts] = useState<Record<string, string>>({});
   const [shortCheckingId, setShortCheckingId] = useState<string | null>(null);
   const [shortGrades, setShortGrades] = useState<Record<string, ShortAnswerGrade>>({});
+  const [shortErrors, setShortErrors] = useState<
+    Record<string, { message: string; limitReached: boolean }>
+  >({});
 
   const toggleDoc = (docId: string) => {
     setSelectedDocIds((prev) =>
@@ -71,9 +82,10 @@ export function QuizPanel({
 
     setGenerating(true);
     setGenError(null);
+    setGenLimitReached(false);
     try {
       const validIds = selectedDocIds.filter((id) => readyDocs.some((d) => d.id === id));
-      const data = await apiFetch<{ questions: QuizQuestion[] }>(
+      const data = await apiFetch<{ questions: QuizQuestion[]; usage?: UsageSummary }>(
         `/api/courses/${courseId}/quiz`,
         {
           method: 'POST',
@@ -84,22 +96,29 @@ export function QuizPanel({
           },
         },
       );
+      if (data.usage) {
+        onUsageChange(data.usage);
+      }
       setQuestions(data.questions);
       setMcqSelected({});
       setMcqChecked({});
       setShortDrafts({});
       setShortGrades({});
+      setShortErrors({});
     } catch (err: unknown) {
+      const isLimitReached =
+        err instanceof ClientApiError && err.code === 'DAILY_LIMIT_REACHED';
       const message =
         err instanceof ClientApiError
           ? err.message
           : 'Could not generate quiz from your documents.';
       setGenError(message);
+      setGenLimitReached(isLimitReached);
       pushToast({
-        tone: 'error',
-        title: 'Quiz generation failed',
+        tone: isLimitReached ? 'warning' : 'error',
+        title: isLimitReached ? 'Daily quiz limit reached' : 'Quiz generation failed',
         description: message,
-        onRetry: () => void generateQuiz(),
+        onRetry: isLimitReached ? undefined : () => void generateQuiz(),
       });
     } finally {
       setGenerating(false);
@@ -118,8 +137,14 @@ export function QuizPanel({
     }
 
     setShortCheckingId(q.id);
+    setShortErrors((prev) => {
+      if (!prev[q.id]) return prev;
+      const next = { ...prev };
+      delete next[q.id];
+      return next;
+    });
     try {
-      const data = await apiFetch<{ evaluation: ShortAnswerGrade }>(
+      const data = await apiFetch<{ evaluation: ShortAnswerGrade; usage?: UsageSummary }>(
         '/api/quiz/check-answer',
         {
           method: 'POST',
@@ -132,17 +157,26 @@ export function QuizPanel({
           },
         },
       );
+      if (data.usage) {
+        onUsageChange(data.usage);
+      }
       setShortGrades((prev) => ({ ...prev, [q.id]: data.evaluation }));
     } catch (err: unknown) {
+      const isLimitReached =
+        err instanceof ClientApiError && err.code === 'DAILY_LIMIT_REACHED';
       const message =
         err instanceof ClientApiError
           ? err.message
           : 'Unable to check your answer right now.';
+      setShortErrors((prev) => ({
+        ...prev,
+        [q.id]: { message, limitReached: isLimitReached },
+      }));
       pushToast({
-        tone: 'error',
-        title: 'Answer check failed',
+        tone: isLimitReached ? 'warning' : 'error',
+        title: isLimitReached ? 'Daily grading limit reached' : 'Answer check failed',
         description: message,
-        onRetry: () => void checkShortAnswer(q),
+        onRetry: isLimitReached ? undefined : () => void checkShortAnswer(q),
       });
     } finally {
       setShortCheckingId(null);
@@ -243,24 +277,34 @@ export function QuizPanel({
               </select>
             </div>
 
-            <button
-              type="button"
-              disabled={generating || mcqCount + shortAnswerCount < 1}
-              onClick={() => void generateQuiz()}
-              className="inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-emerald-700 disabled:opacity-50"
-            >
-              {generating ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                  Generating quiz...
-                </>
-              ) : (
-                <>
-                  <ClipboardCheck className="h-4 w-4" aria-hidden="true" />
-                  {questions.length > 0 ? 'Regenerate quiz' : 'Generate quiz'}
-                </>
+            <div className="flex flex-col items-start gap-1 sm:items-end">
+              {usage?.byKind?.quiz && (
+                <p className="text-xs text-slate-500">
+                  Quizzes left today:{' '}
+                  <span className="font-mono font-medium text-slate-800 tabular-nums">
+                    {usage.byKind.quiz.remaining}/{usage.byKind.quiz.limit}
+                  </span>
+                </p>
               )}
-            </button>
+              <button
+                type="button"
+                disabled={generating || mcqCount + shortAnswerCount < 1}
+                onClick={() => void generateQuiz()}
+                className="inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {generating ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    Generating quiz...
+                  </>
+                ) : (
+                  <>
+                    <ClipboardCheck className="h-4 w-4" aria-hidden="true" />
+                    {questions.length > 0 ? 'Regenerate quiz' : 'Generate quiz'}
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
       </section>
@@ -275,20 +319,39 @@ export function QuizPanel({
       {genError && !generating && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/60 p-4 text-xs text-red-900"
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-xs ${
+            genLimitReached
+              ? 'border-amber-200 bg-amber-50/70 text-amber-950'
+              : 'border-red-200 bg-red-50/60 text-red-900'
+          }`}
         >
           <div className="flex items-start gap-2">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" aria-hidden="true" />
+            <AlertCircle
+              className={`mt-0.5 h-4 w-4 shrink-0 ${
+                genLimitReached ? 'text-amber-600' : 'text-red-600'
+              }`}
+              aria-hidden="true"
+            />
             <span>{genError}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => void generateQuiz()}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-red-200 bg-white px-3 py-1 font-medium text-red-800 hover:bg-red-50"
-          >
-            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-            Retry
-          </button>
+          {genLimitReached ? (
+            <button
+              type="button"
+              onClick={onNavigatePricing}
+              className="inline-flex min-h-[36px] shrink-0 items-center rounded-md bg-emerald-600 px-3 py-1 font-medium text-white hover:bg-emerald-700"
+            >
+              Upgrade to Pro
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void generateQuiz()}
+              className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-md border border-red-200 bg-white px-3 py-1 font-medium text-red-800 hover:bg-red-50"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              Retry
+            </button>
+          )}
         </div>
       )}
 
@@ -427,6 +490,47 @@ export function QuizPanel({
                       </>
                     )}
                   </button>
+
+                  {shortErrors[q.id] && (
+                    <div
+                      role="alert"
+                      className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 text-xs ${
+                        shortErrors[q.id]?.limitReached
+                          ? 'border-amber-200 bg-amber-50/70 text-amber-950'
+                          : 'border-red-200 bg-red-50/60 text-red-900'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2">
+                        <AlertCircle
+                          className={`mt-0.5 h-4 w-4 shrink-0 ${
+                            shortErrors[q.id]?.limitReached
+                              ? 'text-amber-600'
+                              : 'text-red-600'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span>{shortErrors[q.id]?.message}</span>
+                      </div>
+                      {shortErrors[q.id]?.limitReached ? (
+                        <button
+                          type="button"
+                          onClick={onNavigatePricing}
+                          className="inline-flex min-h-[34px] shrink-0 items-center rounded-md bg-emerald-600 px-3 py-1 font-medium text-white hover:bg-emerald-700"
+                        >
+                          Upgrade to Pro
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void checkShortAnswer(q)}
+                          className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-md border border-red-200 bg-white px-3 py-1 font-medium text-red-800 hover:bg-red-50"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                          Retry
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   {shortGrades[q.id] && (
                     <div

@@ -1,8 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getConfiguredModelIds, MODEL_CONFIG } from '../src/config/models.ts';
-import { classifyGeminiError } from './gemini.ts';
+import {
+  DEFAULT_API_DEADLINE_MS,
+  MAX_API_DEADLINE_MS,
+  MIN_API_DEADLINE_MS,
+  parseApiDeadlineMs,
+  RequestDeadline,
+  runWithValidationRetry,
+} from './deadline.ts';
+import { classifyGeminiError, runWithDeadline } from './gemini.ts';
 import { ApiHttpError, errorResponse } from './http.ts';
+import { buildApiLogPayload } from './logger.ts';
+import { decideQaCharge } from './rag.ts';
 import { handleApiRequest } from './apiRouter.ts';
 
 test('model config exposes verified non-deprecated Gemini model IDs', () => {
@@ -61,4 +71,120 @@ test('errorResponse serializes ApiHttpError cleanly', () => {
   const body = res.body as { error: { code: string; message: string } };
   assert.equal(body.error.code, 'BAD_REQUEST');
   assert.equal(body.error.message, 'Invalid title');
+});
+
+test('parseApiDeadlineMs defaults to 20s and clamps to [5s, 55s]', () => {
+  assert.equal(DEFAULT_API_DEADLINE_MS, 20_000);
+  assert.equal(parseApiDeadlineMs(undefined), DEFAULT_API_DEADLINE_MS);
+  assert.equal(parseApiDeadlineMs(''), DEFAULT_API_DEADLINE_MS);
+  assert.equal(parseApiDeadlineMs('not-a-number'), DEFAULT_API_DEADLINE_MS);
+  assert.equal(parseApiDeadlineMs('1000'), MIN_API_DEADLINE_MS);
+  assert.equal(parseApiDeadlineMs('8500'), 8500);
+  assert.equal(parseApiDeadlineMs('999999'), MAX_API_DEADLINE_MS);
+});
+
+test('runWithValidationRetry skips retry and throws 504 UPSTREAM_TIMEOUT when remaining budget <= 6s', async () => {
+  let fakeNow = 10_000;
+  const deadline = new RequestDeadline(25_000, () => fakeNow);
+  let attempts = 0;
+
+  await assert.rejects(
+    async () =>
+      runWithValidationRetry(
+        deadline,
+        async () => {
+          attempts += 1;
+          // Simulate attempt 0 taking 20s → only 5s left (< 6s retry threshold)
+          fakeNow += 20_000;
+          return { ok: false as const, reason: 'Invalid JSON' };
+        },
+        'Initial',
+        (r) => `Failed: ${r}`,
+      ),
+    (err: unknown) => {
+      assert.ok(err instanceof ApiHttpError);
+      assert.equal(err.status, 504);
+      assert.equal(err.code, 'UPSTREAM_TIMEOUT');
+      assert.equal(err.retryable, true);
+      return true;
+    },
+  );
+  assert.equal(attempts, 1, 'Retry must be skipped when remainingMs <= 6000');
+});
+
+test('runWithValidationRetry performs retry when remaining budget > 6s', async () => {
+  let fakeNow = 10_000;
+  const deadline = new RequestDeadline(25_000, () => fakeNow);
+  let attempts = 0;
+
+  const value = await runWithValidationRetry(
+    deadline,
+    async (attempt) => {
+      attempts += 1;
+      fakeNow += 5_000;
+      if (attempt === 0) {
+        return { ok: false as const, reason: 'Invalid citation' };
+      }
+      return { ok: true as const, value: 'verified-answer' };
+    },
+    'Initial',
+    (r) => `Failed: ${r}`,
+  );
+
+  assert.equal(attempts, 2);
+  assert.equal(value, 'verified-answer');
+});
+
+test('runWithDeadline aborts signal and rejects with 504 UPSTREAM_TIMEOUT when budget expires', async () => {
+  // 1_540ms total - 1_500ms refund safety margin = 40ms call budget
+  const deadline = new RequestDeadline(1_540);
+  let aborted = false;
+
+  await assert.rejects(
+    async () =>
+      runWithDeadline(deadline, (signal) => {
+        signal.addEventListener('abort', () => {
+          aborted = true;
+        });
+        return new Promise<string>(() => {
+          // Intentionally never resolves
+        });
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof ApiHttpError);
+      assert.equal(err.status, 504);
+      assert.equal(err.code, 'UPSTREAM_TIMEOUT');
+      assert.equal(err.retryable, true);
+      return true;
+    },
+  );
+
+  assert.equal(aborted, true, 'AbortSignal must be triggered when call budget expires');
+});
+
+test('decideQaCharge charges qa when found=true and qa_miss when found=false', () => {
+  assert.equal(decideQaCharge(true), 'qa');
+  assert.equal(decideQaCharge(false), 'qa_miss');
+});
+
+test('buildApiLogPayload rounds topSimilarity to 3 decimals and includes found without PII', () => {
+  const payload = buildApiLogPayload({
+    route: '/api/courses/11111111-1111-4111-8111-111111111111/ask',
+    method: 'post',
+    status: 200,
+    ms: 1423.7,
+    kind: 'qa_miss',
+    topSimilarity: 0.456789,
+    found: false,
+  });
+
+  assert.deepEqual(payload, {
+    route: '/api/courses/:id/ask',
+    method: 'POST',
+    status: 200,
+    ms: 1424,
+    kind: 'qa_miss',
+    topSimilarity: 0.457,
+    found: false,
+  });
 });

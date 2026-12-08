@@ -1,6 +1,11 @@
 import { GoogleGenAI } from '@google/genai';
 import { MODEL_CONFIG, getConfiguredModelIds } from '../src/config/models.ts';
 import type { ModelVerificationStatus } from '../src/types/domain.ts';
+import {
+  createRequestDeadline,
+  createUpstreamTimeoutError,
+  type RequestDeadline,
+} from './deadline.ts';
 import { getServerEnv } from './env.ts';
 import { ApiHttpError } from './http.ts';
 
@@ -133,6 +138,83 @@ export function getModelVerificationStatus(): ModelVerificationStatus {
 
 export function getActiveEmbeddingModel(): string {
   return cachedVerification.activeEmbeddingModel || MODEL_CONFIG.embeddingModel;
+}
+
+/**
+ * Executes an async SDK call with a hard deadline budget (remaining request time
+ * minus the refund/DB safety margin). Passes an AbortSignal so the underlying
+ * @google/genai fetch is cancelled on timeout AND races a timer so hanging
+ * calls always reject promptly with retryable 504 UPSTREAM_TIMEOUT.
+ */
+export async function runWithDeadline<T>(
+  deadline: RequestDeadline,
+  invoke: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const budgetMs = deadline.callBudgetMs();
+  if (budgetMs <= 0) {
+    throw createUpstreamTimeoutError();
+  }
+
+  const controller = new AbortController();
+  let timedOut = false;
+  let timerId: ReturnType<typeof setTimeout> | undefined;
+
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timerId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+      reject(createUpstreamTimeoutError());
+    }, budgetMs);
+  });
+
+  const workPromise = invoke(controller.signal);
+  // Prevent unhandled rejection if timeoutPromise settles first and workPromise later rejects on abort.
+  workPromise.catch(() => {});
+
+  try {
+    return await Promise.race([workPromise, timeoutPromise]);
+  } catch (err: unknown) {
+    if (timedOut) {
+      throw createUpstreamTimeoutError();
+    }
+    throw err;
+  } finally {
+    if (timerId !== undefined) {
+      clearTimeout(timerId);
+    }
+  }
+}
+
+export async function generateContentWithDeadline(
+  ai: GoogleGenAI,
+  params: Parameters<GoogleGenAI['models']['generateContent']>[0],
+  deadline: RequestDeadline = createRequestDeadline(),
+): ReturnType<GoogleGenAI['models']['generateContent']> {
+  return runWithDeadline(deadline, (signal) =>
+    ai.models.generateContent({
+      ...params,
+      config: {
+        ...params.config,
+        abortSignal: signal,
+      },
+    }),
+  );
+}
+
+export async function embedContentWithDeadline(
+  ai: GoogleGenAI,
+  params: Parameters<GoogleGenAI['models']['embedContent']>[0],
+  deadline: RequestDeadline = createRequestDeadline(),
+): ReturnType<GoogleGenAI['models']['embedContent']> {
+  return runWithDeadline(deadline, (signal) =>
+    ai.models.embedContent({
+      ...params,
+      config: {
+        ...params.config,
+        abortSignal: signal,
+      },
+    }),
+  );
 }
 
 interface ExtractedGeminiErrorInfo {

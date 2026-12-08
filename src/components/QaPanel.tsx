@@ -129,7 +129,7 @@ export const QaPanel = memo(function QaPanel({
       );
       pushToast({
         tone: isLimitReached ? 'warning' : 'error',
-        title: isLimitReached ? 'Daily question limit reached' : 'Question failed',
+        title: isLimitReached ? 'Daily limit reached' : 'Question failed',
         description: message,
         onRetry: isLimitReached ? undefined : () => void askQuestion(trimmed, turnId),
       });

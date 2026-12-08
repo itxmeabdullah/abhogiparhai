@@ -1,7 +1,12 @@
 import { ThinkingLevel, Type } from '@google/genai';
 import { MODEL_CONFIG } from '../src/config/models.ts';
 import { normalizeExtractedText } from '../src/lib/chunking.ts';
-import { classifyGeminiError, createGeminiClient } from './gemini.ts';
+import { createRequestDeadline, type RequestDeadline } from './deadline.ts';
+import {
+  classifyGeminiError,
+  createGeminiClient,
+  generateContentWithDeadline,
+} from './gemini.ts';
 import { ApiHttpError } from './http.ts';
 
 export interface OcrPageImageInput {
@@ -19,10 +24,10 @@ const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_PAGES_PER_OCR_CALL = 3;
 const MAX_TOTAL_BASE64_CHARS = 3_600_000; // Strictly under 4MB JSON limit
 
-export async function ocrScannedPages(
-  pages: readonly OcrPageImageInput[],
-): Promise<OcrPageResult[]> {
-  if (pages.length === 0) return [];
+export function validateOcrInputs(pages: readonly OcrPageImageInput[]): void {
+  if (pages.length === 0) {
+    throw new ApiHttpError(400, 'BAD_REQUEST', 'Provide at least one scanned page image.', false);
+  }
   if (pages.length > MAX_PAGES_PER_OCR_CALL) {
     throw new ApiHttpError(
       400,
@@ -64,6 +69,14 @@ export async function ocrScannedPages(
       false,
     );
   }
+}
+
+export async function ocrScannedPages(
+  pages: readonly OcrPageImageInput[],
+  deadline: RequestDeadline = createRequestDeadline(),
+): Promise<OcrPageResult[]> {
+  if (pages.length === 0) return [];
+  validateOcrInputs(pages);
 
   const ai = createGeminiClient();
   const parts: Array<
@@ -92,31 +105,35 @@ export async function ocrScannedPages(
   }
 
   try {
-    const response = await ai.models.generateContent({
-      model: MODEL_CONFIG.ocrModel,
-      contents: { parts },
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            pages: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  page: { type: Type.INTEGER },
-                  text: { type: Type.STRING },
+    const response = await generateContentWithDeadline(
+      ai,
+      {
+        model: MODEL_CONFIG.ocrModel,
+        contents: { parts },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              pages: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    page: { type: Type.INTEGER },
+                    text: { type: Type.STRING },
+                  },
+                  required: ['page', 'text'],
                 },
-                required: ['page', 'text'],
               },
             },
+            required: ['pages'],
           },
-          required: ['pages'],
         },
       },
-    });
+      deadline,
+    );
 
     const raw = (response.text ?? '').trim();
     if (!raw) {

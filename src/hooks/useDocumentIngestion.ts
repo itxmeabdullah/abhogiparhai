@@ -1,8 +1,13 @@
 import { useCallback, useRef, useState } from 'react';
 import { apiFetch, ClientApiError } from '../lib/apiClient';
-import { batchPageNumbersForOcr, buildUploadBatches } from '../lib/chunking';
+import {
+  batchPageNumbersForOcr,
+  buildUploadBatches,
+  checkUploadChunkBudget,
+  countChunksInBatches,
+} from '../lib/chunking';
 import { extractPdfInBrowser, renderPdfPagesToImages } from '../lib/pdfExtractor';
-import type { StudyDocument } from '../types/domain';
+import type { StudyDocument, UsageSummary } from '../types/domain';
 
 export type UploadTaskPhase =
   | 'extracting'
@@ -21,6 +26,7 @@ export interface UploadTaskItem {
   scannedPages: number[];
   documentId?: string;
   error?: string;
+  limitReached?: boolean;
 }
 
 export interface OcrProgressState {
@@ -32,19 +38,26 @@ export interface OcrProgressState {
 
 interface UseDocumentIngestionOptions {
   courseId: string | null;
+  usage: UsageSummary | null;
+  onUsageChange: (usage: UsageSummary) => void;
   onDocumentMutated: (doc: StudyDocument) => void;
   onErrorToast: (title: string, description: string, onRetry?: () => void) => void;
+  onWarningToast: (title: string, description: string) => void;
   onInfoToast: (title: string, description: string) => void;
 }
 
 export function useDocumentIngestion({
   courseId,
+  usage,
+  onUsageChange,
   onDocumentMutated,
   onErrorToast,
+  onWarningToast,
   onInfoToast,
 }: UseDocumentIngestionOptions) {
   const [tasks, setTasks] = useState<UploadTaskItem[]>([]);
   const [ocrProgress, setOcrProgress] = useState<OcrProgressState | null>(null);
+  const [ocrLimitError, setOcrLimitError] = useState<string | null>(null);
   const localFilesRef = useRef<Map<string, File>>(new Map());
 
   const updateTask = useCallback(
@@ -84,6 +97,9 @@ export function useDocumentIngestion({
 
       setTasks((prev) => [...initialTasks, ...prev].slice(0, 12));
 
+      let runningRemaining: number | null =
+        usage?.byKind?.embed_chunk?.remaining ?? null;
+
       for (let i = 0; i < list.length; i += 1) {
         const file = list[i];
         const task = initialTasks[i];
@@ -103,6 +119,23 @@ export function useDocumentIngestion({
               percent: pct,
             });
           });
+
+          const batches = buildUploadBatches(extracted.pages);
+          const neededChunks = countChunksInBatches(batches);
+          const budget = checkUploadChunkBudget(neededChunks, runningRemaining);
+
+          if (!budget.ok) {
+            const limitMessage = `This PDF needs ${budget.needed} upload credits, you have ${budget.remaining} left today.`;
+            updateTask(task.localId, {
+              phase: 'error',
+              detail: 'Daily upload limit reached',
+              error: limitMessage,
+              limitReached: true,
+              percent: 100,
+            });
+            onWarningToast('Daily upload limit reached', limitMessage);
+            continue;
+          }
 
           updateTask(task.localId, {
             phase: 'uploading',
@@ -128,19 +161,22 @@ export function useDocumentIngestion({
           localFilesRef.current.set(docId, file);
           onDocumentMutated(created.document);
 
-          const batches = buildUploadBatches(extracted.pages);
           let latestDoc = created.document;
 
           if (batches.length === 0) {
             // Purely scanned/empty PDF: finalize immediately so it surfaces needs_ocr cleanly.
-            const res = await apiFetch<{ document: StudyDocument }>(
-              `/api/documents/${docId}/chunks`,
-              {
-                method: 'POST',
-                body: { chunks: [], pageTexts: {}, finalize: true },
-              },
-            );
+            const res = await apiFetch<{
+              document: StudyDocument;
+              usage?: UsageSummary;
+            }>(`/api/documents/${docId}/chunks`, {
+              method: 'POST',
+              body: { chunks: [], pageTexts: {}, finalize: true },
+            });
             latestDoc = res.document;
+            if (res.usage) {
+              onUsageChange(res.usage);
+              runningRemaining = res.usage.byKind.embed_chunk.remaining;
+            }
           } else {
             for (let b = 0; b < batches.length; b += 1) {
               const batch = batches[b];
@@ -153,18 +189,22 @@ export function useDocumentIngestion({
                 percent: 50 + Math.round(((b + 1) / batches.length) * 48),
               });
 
-              const res = await apiFetch<{ document: StudyDocument }>(
-                `/api/documents/${docId}/chunks`,
-                {
-                  method: 'POST',
-                  body: {
-                    chunks: batch.chunks,
-                    pageTexts: batch.pageTexts,
-                    finalize: isLast,
-                  },
+              const res = await apiFetch<{
+                document: StudyDocument;
+                usage?: UsageSummary;
+              }>(`/api/documents/${docId}/chunks`, {
+                method: 'POST',
+                body: {
+                  chunks: batch.chunks,
+                  pageTexts: batch.pageTexts,
+                  finalize: isLast,
                 },
-              );
+              });
               latestDoc = res.document;
+              if (res.usage) {
+                onUsageChange(res.usage);
+                runningRemaining = res.usage.byKind.embed_chunk.remaining;
+              }
             }
           }
 
@@ -195,23 +235,39 @@ export function useDocumentIngestion({
             });
           }
         } catch (err: unknown) {
+          const isLimitReached =
+            err instanceof ClientApiError && err.code === 'DAILY_LIMIT_REACHED';
           const message =
             err instanceof ClientApiError || err instanceof Error
               ? err.message
               : 'Failed to ingest PDF.';
           updateTask(task.localId, {
             phase: 'error',
-            detail: 'Upload failed',
+            detail: isLimitReached ? 'Daily upload limit reached' : 'Upload failed',
             error: message,
+            limitReached: isLimitReached,
             percent: 100,
           });
-          onErrorToast(`Failed to ingest ${file.name}`, message, () => {
-            void uploadFiles([file]);
-          });
+          if (isLimitReached) {
+            runningRemaining = 0;
+            onWarningToast('Daily upload limit reached', message);
+          } else {
+            onErrorToast(`Failed to ingest ${file.name}`, message, () => {
+              void uploadFiles([file]);
+            });
+          }
         }
       }
     },
-    [courseId, onDocumentMutated, onErrorToast, updateTask],
+    [
+      courseId,
+      usage,
+      onUsageChange,
+      onDocumentMutated,
+      onErrorToast,
+      onWarningToast,
+      updateTask,
+    ],
   );
 
   const runOcrForDocument = useCallback(
@@ -232,6 +288,7 @@ export function useDocumentIngestion({
       const totalPages = doc.scannedPages.length;
       let completedPages = 0;
 
+      setOcrLimitError(null);
       setOcrProgress({
         documentId: doc.id,
         completedPages: 0,
@@ -257,10 +314,15 @@ export function useDocumentIngestion({
             processedPages: number[];
             insertedChunks: number;
             document: StudyDocument;
+            usage?: UsageSummary;
           }>(`/api/documents/${doc.id}/ocr`, {
             method: 'POST',
             body: { pages: renderedImages },
           });
+
+          if (res.usage) {
+            onUsageChange(res.usage);
+          }
 
           completedPages += pageBatch.length;
           latestDoc = res.document;
@@ -272,27 +334,40 @@ export function useDocumentIngestion({
           `Processed ${completedPages} scanned page(s) for ${latestDoc.title}.`,
         );
       } catch (err: unknown) {
+        const isLimitReached =
+          err instanceof ClientApiError && err.code === 'DAILY_LIMIT_REACHED';
         const message =
           err instanceof ClientApiError || err instanceof Error
             ? err.message
             : 'OCR request failed.';
-        onErrorToast(`OCR failed for ${doc.title}`, message, () => {
-          void runOcrForDocument(doc, file);
-        });
+        if (isLimitReached) {
+          setOcrLimitError(message);
+          onWarningToast('Daily OCR limit reached', message);
+        } else {
+          onErrorToast(`OCR failed for ${doc.title}`, message, () => {
+            void runOcrForDocument(doc, file);
+          });
+        }
       } finally {
         setOcrProgress(null);
       }
     },
-    [onDocumentMutated, onErrorToast, onInfoToast],
+    [onDocumentMutated, onUsageChange, onErrorToast, onWarningToast, onInfoToast],
   );
 
   const dismissTask = useCallback((localId: string) => {
     setTasks((prev) => prev.filter((item) => item.localId !== localId));
   }, []);
 
+  const clearOcrLimitError = useCallback(() => {
+    setOcrLimitError(null);
+  }, []);
+
   return {
     tasks,
     ocrProgress,
+    ocrLimitError,
+    clearOcrLimitError,
     hasLocalFile,
     uploadFiles,
     runOcrForDocument,

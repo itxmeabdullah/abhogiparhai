@@ -1,7 +1,9 @@
 import { MODEL_CONFIG } from '../src/config/models.ts';
+import { createRequestDeadline, type RequestDeadline } from './deadline.ts';
 import {
   classifyGeminiError,
   createGeminiClient,
+  embedContentWithDeadline,
   getActiveEmbeddingModel,
 } from './gemini.ts';
 import { ApiHttpError } from './http.ts';
@@ -22,20 +24,27 @@ export function toPgVectorLiteral(values: readonly number[]): string {
   return `[${values.map((v) => (Number.isFinite(v) ? v.toFixed(7) : '0')).join(',')}]`;
 }
 
-export async function embedTexts(texts: readonly string[]): Promise<string[]> {
+export async function embedTexts(
+  texts: readonly string[],
+  deadline: RequestDeadline = createRequestDeadline(),
+): Promise<string[]> {
   if (texts.length === 0) return [];
 
   const ai = createGeminiClient();
   const model = getActiveEmbeddingModel();
 
   try {
-    const result = await ai.models.embedContent({
-      model,
-      contents: [...texts],
-      config: {
-        outputDimensionality: MODEL_CONFIG.embeddingDimensions,
+    const result = await embedContentWithDeadline(
+      ai,
+      {
+        model,
+        contents: [...texts],
+        config: {
+          outputDimensionality: MODEL_CONFIG.embeddingDimensions,
+        },
       },
-    });
+      deadline,
+    );
 
     const embeddings = result.embeddings ?? [];
     if (embeddings.length !== texts.length) {
